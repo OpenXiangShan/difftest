@@ -102,7 +102,7 @@ object Preprocess {
         val gen = Wire(new DiffVecCommitData)
         gen.coreid := c.coreid
         gen.index := c.index
-        gen.valid := c.valid && (c.v0wen || c.vecwen)
+        gen.valid := c.valid && c.vecwen
         gen.data := c.otherwpdest.map { wpdest =>
           phyVecs(coreID).value(wpdest)
         }

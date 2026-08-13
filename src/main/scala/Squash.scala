@@ -90,7 +90,6 @@ class Stamper(bundles: Seq[Valid[DifftestBundle]]) extends Module {
       lq.bits.wdest := c.bits.wdest
       lq.bits.fpwen := c.bits.fpwen
       lq.bits.vecwen := c.bits.vecwen
-      lq.bits.v0wen := c.bits.v0wen
       lq
     }
 

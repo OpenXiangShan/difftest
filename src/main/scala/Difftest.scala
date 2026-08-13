@@ -467,7 +467,6 @@ private[difftest] class DiffLoadEventQueue extends DiffLoadEvent with DifftestWi
   val wdest = UInt(8.W)
   val fpwen = Bool()
   val vecwen = Bool()
-  val v0wen = Bool()
   override val squashQueue: Boolean = true
 }
 

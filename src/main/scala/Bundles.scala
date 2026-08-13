@@ -69,7 +69,6 @@ class InstrCommit(val numPhyRegs: Int = 32) extends DifftestBaseBundle with HasV
   val rfwen = Bool()
   val fpwen = Bool()
   val vecwen = Bool()
-  val v0wen = Bool()
   val wpdest = UInt(log2Ceil(numPhyRegs).W)
   val wdest = UInt(8.W)
   val otherwpdest = Vec(16, UInt(log2Ceil(numPhyRegs).W))
