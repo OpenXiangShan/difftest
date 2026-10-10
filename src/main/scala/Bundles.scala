@@ -213,6 +213,18 @@ class ArchFpRegState extends ArchIntRegState {
 
 class ArchVecRegState extends ArchRegState(64)
 
+class MaskRegState(numRows: Int, rowWidth: Int) extends DifftestBaseBundle {
+  require(numRows > 0 && rowWidth > 0)
+  val value = Vec(numRows, UInt(rowWidth.W))
+}
+
+class MaskRenameTableState extends DifftestBaseBundle {
+  val ptag = Vec(32, UInt(16.W))
+  val ilmul = Vec(32, UInt(2.W))
+  val dsew = Vec(32, UInt(2.W))
+  val vmst = Vec(32, UInt(2.W))
+}
+
 class ArchDelayedUpdate(val numElements: Int) extends DifftestBaseBundle with HasValid with HasAddress {
   val data = UInt(64.W)
   val nack = Bool()

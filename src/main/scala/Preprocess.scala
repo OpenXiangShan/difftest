@@ -66,12 +66,23 @@ object Preprocess {
       .toSeq
   }
   // Replace PhyReg + Rename with ArchReg + CommitData/VecCommitData
-  def replaceRegs(bundles: Seq[DifftestBundle]): Seq[DifftestBundle] = {
+  def replaceRegs(bundles: Seq[DifftestBundle], valid: Bool = true.B): Seq[DifftestBundle] = {
     def getBundle[T <: DifftestBundle](name: String): Seq[T] =
       bundles.filter(_.desiredCppName == name).asInstanceOf[Seq[T]]
 
     val numCores = bundles.count(_.isUniqueIdentifier)
     val archRegs = getArchRegs(bundles, true)
+    val maskRats = bundles.collect { case m: DiffMaskRenameTableState => m }
+    val mrfs = bundles.collect { case m: DiffMaskRegState => m }
+    val mergedArchRegs = if (maskRats.nonEmpty || mrfs.nonEmpty) {
+      require(numCores == 1, "Mask architectural preprocessing currently supports exactly one core")
+      require(maskRats.size == 1 && mrfs.size == 1, "Mask preprocessing requires one Mask RAT and one MRF")
+      require(archRegs.count(_.isInstanceOf[DiffArchVecRegState]) == 1,
+        "Mask preprocessing requires physical vector state and its rename table")
+      mergeMaskVecArchRegs(archRegs, maskRats.head, mrfs.head, valid)
+    } else {
+      archRegs
+    }
 
     val commits = getBundle[DiffInstrCommit]("commit")
     val phyInts = getBundle[DiffPhyIntRegState]("pregs_xrf")
@@ -100,18 +111,75 @@ object Preprocess {
       Seq(cd) ++ vcd.toSeq
     }
 
-    bundles.filterNot(b => Seq("pregs_", "rat_").exists(s => b.desiredCppName.contains(s))) ++ archRegs ++ commitDatas
+    bundles.filterNot(b => Seq("pregs_", "rat_").exists(s => b.desiredCppName.contains(s))) ++ mergedArchRegs ++ commitDatas
+  }
+
+  private def mergeMaskVecArchRegs(
+    archRegs: Seq[ArchRegState with DifftestBundle],
+    maskRat: DiffMaskRenameTableState,
+    mrf: DiffMaskRegState,
+    valid: Bool,
+  ): Seq[ArchRegState with DifftestBundle] = {
+    val rowWidth = mrf.value.head.getWidth
+    require(rowWidth == 16, "Mask preprocessing requires the current 128-bit vector/16-bit row layout")
+    require(mrf.value.size >= 8 && mrf.value.size % 8 == 0 && mrf.value.size <= 65536,
+      "Mask preprocessing requires complete eight-row groups addressable by a 16-bit ptag")
+
+    archRegs.map {
+      case vrf: DiffArchVecRegState =>
+        val merged = Wire(new DiffArchVecRegState)
+        merged.coreid := vrf.coreid
+        when(valid) {
+          assert(maskRat.coreid === vrf.coreid && mrf.coreid === vrf.coreid,
+            "Mask preprocessing endpoint coreids do not match")
+        }
+        for (i <- 0 until 32) {
+          val vectorValid = maskRat.vmst(i)(0)
+          val rows = 1.U(4.W) << maskRat.ilmul(i)
+          when(valid) {
+            assert(maskRat.vmst(i).orR, "Mask preprocessing observed an illegal VMST state")
+            when(!vectorValid) {
+              assert((maskRat.ptag(i) +& rows) <= mrf.value.size.U,
+                "Mask preprocessing physical row range is out of bounds")
+            }
+          }
+          val rowData = (0 until 8).map(r => mrf.value(maskRat.ptag(i) + r.U))
+          // Decode the real HW FillInterleaved layout; unused architectural bits are agnostic ones.
+          val maskValue = MuxLookup(Cat(maskRat.ilmul(i), maskRat.dsew(i)), Fill(128, true.B))(
+            (0 to 3).flatMap { ilmul =>
+              (0 to 3).map { dsew =>
+                val bitsPerRow = rowWidth >> dsew
+                val chunks = rowData.take(1 << ilmul).map { row =>
+                  Cat((0 until bitsPerRow).reverse.map(bit => row(bit << dsew)))
+                }
+                val packed = Cat(chunks.reverse)
+                val width = (1 << ilmul) * bitsPerRow
+                val full = if (width == 128) packed else Cat(Fill(128 - width, true.B), packed)
+                Cat(ilmul.U(2.W), dsew.U(2.W)) -> full
+              }
+            }
+          )
+          // Both keeps VRF as in the source; the disabled source equality check is not restored.
+          merged.value(2 * i) := Mux(vectorValid, vrf.value(2 * i), maskValue(63, 0))
+          merged.value(2 * i + 1) := Mux(vectorValid, vrf.value(2 * i + 1), maskValue(127, 64))
+        }
+        merged
+      case other => other
+    }
   }
 }
 
 class PreprocessEndpoint(bundles: Seq[DifftestBundle], config: GatewayConfig) extends Module {
+  private val hasMask = bundles.exists(b => b.isInstanceOf[DiffMaskRegState] || b.isInstanceOf[DiffMaskRenameTableState])
+  require(!hasMask || (!config.softArchUpdate && bundles.exists(_.desiredCppName == "pregs_xrf")),
+    "Mask endpoints require hardware architectural preprocessing with physical integer state")
   val in = IO(Flipped(Decoupled(MixedVec(bundles))))
   val pipelined = Wire(Decoupled(MixedVec(bundles)))
   PipelineConnect(in, pipelined, pipelined.fire)
 
   val replaceReg = if (!config.softArchUpdate && pipelined.bits.exists(_.desiredCppName == "pregs_xrf")) {
     // extract ArchReg in Hardware
-    Preprocess.replaceRegs(pipelined.bits)
+    Preprocess.replaceRegs(pipelined.bits, pipelined.valid)
   } else {
     pipelined.bits
   }

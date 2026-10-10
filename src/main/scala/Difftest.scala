@@ -395,6 +395,17 @@ class DiffPhyVecRegState(numPhyRegs: Int) extends DiffPhyRegState(numPhyRegs) {
   override def ratTarget = new DiffArchVecRenameTable(numPhyRegs)
 }
 
+class DiffMaskRegState(numRows: Int, rowWidth: Int) extends MaskRegState(numRows, rowWidth) with DifftestBundle {
+  override val desiredCppName: String = "mrf"
+  override def classArgs: Map[String, Any] = Map("numRows" -> numRows, "rowWidth" -> rowWidth)
+  override val updateDependency: Seq[String] = Seq("commit", "event")
+}
+
+class DiffMaskRenameTableState extends MaskRenameTableState with DifftestBundle {
+  override val desiredCppName: String = "mask_rat"
+  override val updateDependency: Seq[String] = Seq("commit", "event")
+}
+
 class DiffVecCSRState extends VecCSRState with DifftestBundle {
   override val desiredCppName: String = "vcsr"
   override val desiredRegOffset: Option[Int] = Some(5)
