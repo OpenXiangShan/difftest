@@ -27,8 +27,9 @@ struct SimulatorRuntimeStats {
   uint64_t totalRoundCount = 0;
   uint64_t computeBatchExecCount = 0;
   uint64_t commitBatchExecCount = 0;
-  uint64_t touchedStateShadowCount = 0;
+  uint64_t touchedScalarStateCount = 0;
   uint64_t touchedWriteCount = 0;
+  uint64_t commitEnableWordSkips = 0;
 };
 
 class Simulator {

@@ -100,8 +100,9 @@ SimulatorRuntimeStats GrhSIMDiffTestSim::runtime_stats() const {
   stats.totalRoundCount = counters.totalRoundCount;
   stats.computeBatchExecCount = counters.computeBatchExecCount;
   stats.commitBatchExecCount = counters.commitBatchExecCount;
-  stats.touchedStateShadowCount = counters.touchedStateShadowCount;
+  stats.touchedScalarStateCount = counters.touchedScalarStateCount;
   stats.touchedWriteCount = counters.touchedWriteCount;
+  stats.commitEnableWordSkips = counters.commitEnableWordSkips;
 #endif
   return stats;
 }
