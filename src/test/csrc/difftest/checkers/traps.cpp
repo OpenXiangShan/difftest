@@ -56,7 +56,7 @@ void ArchEventChecker::clear_valid(DifftestArchEvent &probe) {
 int ArchEventChecker::check(const DifftestArchEvent &probe) {
   // interrupt has a higher priority than exception
   // TODO: we should ensure they don't happen at the same time
-  if (probe.interrupt) {
+  if (probe.interrupt || probe.virtualInterruptIsHvictlInject) {
     return do_interrupt(probe);
   } else {
     return do_exception(probe);
