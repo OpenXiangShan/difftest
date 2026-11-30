@@ -49,6 +49,14 @@ extern remote_bitbang_t *jtag;
 
 namespace {
 
+#ifdef GRHSIM
+constexpr bool cycle_model = GrhSIMDiffTestSim::cycle_model;
+#elif defined(GSIM)
+constexpr bool cycle_model = true;
+#else
+constexpr bool cycle_model = false;
+#endif
+
 uint64_t parse_env_u64(const char *name, uint64_t default_value = 0) {
   const char *value = std::getenv(name);
   if (value == nullptr || value[0] == '\0') {
@@ -375,43 +383,45 @@ inline void Emulator::reset_ncycles(size_t cycles) {
     return;
   }
 #ifdef GRHSIM
-  if (cycles != 0) {
-    // Settle derived asynchronous resets before the first clock edge.
-    dut_ptr->set_reset(1);
-    dut_ptr->set_clock(0);
-    dut_ptr->step();
+  if constexpr (!cycle_model) {
+    if (cycles != 0) {
+      // Settle derived asynchronous resets before the first clock edge.
+      dut_ptr->set_reset(1);
+      dut_ptr->set_clock(0);
+      dut_ptr->step();
+    }
   }
 #endif
   for (int i = 0; i < cycles; i++) {
     dut_ptr->set_reset(1);
 
-#if defined(VERILATOR) || defined(GRHSIM)
-    dut_ptr->set_clock(1);
-    dut_ptr->step();
-#endif // defined(VERILATOR) || defined(GRHSIM)
+    if constexpr (!cycle_model) {
+      dut_ptr->set_clock(1);
+      dut_ptr->step();
+    }
 
     if (args.enable_waveform && args.enable_waveform_full && args.log_begin == 0) {
       dut_ptr->waveform_tick();
     }
 
-#if defined(VERILATOR) || defined(GRHSIM)
-    dut_ptr->set_clock(0);
-    dut_ptr->step();
-#endif // defined(VERILATOR) || defined(GRHSIM)
+    if constexpr (!cycle_model) {
+      dut_ptr->set_clock(0);
+      dut_ptr->step();
+    }
 
     if (args.enable_waveform && args.enable_waveform_full && args.log_begin == 0) {
       dut_ptr->waveform_tick();
     }
 
-#ifdef GSIM
-    dut_ptr->step();
-#endif
+    if constexpr (cycle_model) {
+      dut_ptr->step();
+    }
 
     dut_ptr->set_reset(0);
 
-#ifdef GSIM
-    dut_ptr->step();
-#endif // GSIM
+    if constexpr (cycle_model) {
+      dut_ptr->step();
+    }
   }
 }
 
@@ -420,10 +430,10 @@ inline void Emulator::single_cycle() {
     goto end_single_cycle;
   }
 
-#if defined(VERILATOR) || defined(GRHSIM)
-  dut_ptr->set_clock(1);
-  dut_ptr->step();
-#endif // defined(VERILATOR) || defined(GRHSIM)
+  if constexpr (!cycle_model) {
+    dut_ptr->set_clock(1);
+    dut_ptr->step();
+  }
 
   if (args.enable_waveform) {
 #if !defined(CONFIG_NO_DIFFTEST) && !defined(CONFIG_DIFFTEST_SQUASH)
@@ -442,16 +452,16 @@ inline void Emulator::single_cycle() {
   dramsim3_step();
 #endif
 
-#ifdef GSIM
-  dut_ptr->step();
-#endif // GSIM
+  if constexpr (cycle_model) {
+    dut_ptr->step();
+  }
 
   dut_ptr->step_uart();
 
-#if defined(VERILATOR) || defined(GRHSIM)
-  dut_ptr->set_clock(0);
-  dut_ptr->step();
-#endif // defined(VERILATOR) || defined(GRHSIM)
+  if constexpr (!cycle_model) {
+    dut_ptr->set_clock(0);
+    dut_ptr->step();
+  }
 
   if (args.enable_waveform && args.enable_waveform_full) {
 #if !defined(CONFIG_NO_DIFFTEST) && !defined(CONFIG_DIFFTEST_MERGE)

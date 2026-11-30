@@ -22,6 +22,9 @@
 
 namespace grhsim_detail {
 
+template <typename Model>
+concept CycleModel = requires(Model &model) { model.step(); };
+
 template <typename T>
 struct always_false : std::false_type {};
 
@@ -68,6 +71,22 @@ inline void port_write(std::array<T, N> &dest, uint64_t value) {
   for (size_t i = 0; i < N; ++i) {
     const size_t shift = i * kElemBits;
     dest[i] = shift >= 64 ? T(0) : static_cast<T>((value >> shift) & kMask);
+  }
+}
+
+template <typename Model>
+inline void set_clock(Model &model, unsigned clock) {
+  if constexpr (!CycleModel<Model>) {
+    port_write(model.clock, clock);
+  }
+}
+
+template <typename Model>
+inline void step(Model &model) {
+  if constexpr (CycleModel<Model>) {
+    model.step();
+  } else {
+    model.eval();
   }
 }
 
@@ -124,6 +143,8 @@ protected:
   }
 
 public:
+  static constexpr bool cycle_model = grhsim_detail::CycleModel<GrhSIMModel>;
+
   GrhSIMDiffTestSim();
   ~GrhSIMDiffTestSim();
 
@@ -136,7 +157,7 @@ public:
   void dump_runtime_profile() const override;
 
   inline void set_clock(unsigned clock) override {
-    grhsim_detail::port_write(dut->clock, clock);
+    grhsim_detail::set_clock(*dut, clock);
   }
   inline void set_reset(unsigned reset) override {
     grhsim_detail::port_write(dut->reset, reset);
