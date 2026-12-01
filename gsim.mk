@@ -34,12 +34,21 @@ GSIM_GEN_STAMP = $(GSIM_EMU_BUILD_DIR)/.gsim-generated
 GSIM_ADAPTER_GENERATOR = $(NOOP_HOME)/scripts/gsim/generate_observation_adapters.py
 GSIM_ADAPTER_WRITERS = $(NOOP_HOME)/scripts/gsim/observation_adapter_writers.cpp
 GSIM_ADAPTER_SRC = $(GSIM_EMU_BUILD_DIR)/gsim_observation_adapters.cpp
+# Runtime files are emitted during elaboration; keep DB-off builds optional.
+GSIM_PERFCCT_DEPS = $(wildcard $(BUILD_DIR)/perfCCT.cpp $(BUILD_DIR)/perfCCT.h)
+GSIM_ADAPTER_DEPS = $(GSIM_GEN_STAMP) $(GSIM_GEN_CSRC_DIR)/$(SIM_TOP).h \
+                    $(GSIM_ADAPTER_GENERATOR) $(GSIM_ADAPTER_WRITERS) $(GSIM_PERFCCT_DEPS)
 
-$(GSIM_ADAPTER_SRC): $(GSIM_GEN_STAMP) $(GSIM_ADAPTER_GENERATOR) $(GSIM_ADAPTER_WRITERS)
+$(GSIM_GEN_CSRC_DIR)/$(SIM_TOP).h: $(GSIM_GEN_STAMP)
+	@test -s $@
+
+$(GSIM_ADAPTER_SRC): $(GSIM_ADAPTER_DEPS)
 	@mkdir -p $(@D)
 	python3 $(GSIM_ADAPTER_GENERATOR) \
 		--header $(GSIM_GEN_CSRC_DIR)/$(SIM_TOP).h \
 		--writer-source $(GSIM_ADAPTER_WRITERS) \
+		$(if $(wildcard $(BUILD_DIR)/perfCCT.cpp),--perf-cct-source $(BUILD_DIR)/perfCCT.cpp) \
+		$(if $(wildcard $(BUILD_DIR)/perfCCT.h),--perf-cct-header $(BUILD_DIR)/perfCCT.h) \
 		--output $@
 
 
@@ -100,6 +109,9 @@ $(foreach x, $(shell find $(GSIM_GEN_CSRC_DIR) -name "*.cpp" 2> /dev/null), $(ev
 	$(call GSIM_CXX_TEMPLATE, $(GSIM_EMU_BUILD_DIR)/model/$(basename $(notdir $(x))).o, $(x), $(GSIM_CXXFLAGS), GSIM_EMU_OBJS,$(GSIM_GEN_STAMP))))
 
 $(eval $(call GSIM_LD_TEMPLATE, $(GSIM_EMU_TARGET), $(GSIM_EMU_OBJS), $(GSIM_LDFLAGS)))
+
+$(GSIM_EMU_BUILD_DIR)/other/gsim_observation_adapters.o: $(GSIM_PERFCCT_DEPS)
+$(GSIM_EMU_BUILD_DIR)/other/perfCCT.o: $(wildcard $(BUILD_DIR)/perfCCT.h)
 
 gsim-build-emu: $(GSIM_EMU_TARGET)
 
