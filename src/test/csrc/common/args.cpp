@@ -30,6 +30,8 @@
 
 enum {
   OPT_SPLITVIEW_LOG = 1000,
+  OPT_DUMP_CHISELMAP,
+  OPT_CHISELMAP_PREFIX,
   OPT_DB_PATH,
   OPT_NO_SQUASH,
   OPT_SQUASH_SIZE,
@@ -142,6 +144,10 @@ static inline void print_help(const char *file) {
   printf("      --dump-db              enable database dump\n");
   printf("      --db-path=FILE         dump database to FILE\n");
   printf("      --dump-select-db       select database's table to dump\n");
+#endif
+#ifdef ENABLE_CHISEL_MAP
+  printf("      --dump-chiselmap       collect and save ChiselMap aggregates (default: off)\n");
+  printf("      --chiselmap-prefix=P   output filename prefix (default: chiselmap)\n");
 #endif
   printf("  -F, --flash                the flash bin file for simulation\n");
   printf("      --sim-run-ahead        let a fork of simulator run ahead of commit for perf analysis\n");
@@ -261,6 +267,8 @@ CommonArgs parse_args(int argc, const char *argv[]) {
     { "help",              0, NULL, 'h' },
     { "dump-refdrive-trace", 1, NULL, OPT_DUMP_REFDRIVE_TRACE },
     { "load-refdrive-trace", 1, NULL, OPT_LOAD_REFDRIVE_TRACE },
+    { "dump-chiselmap", 0, NULL, OPT_DUMP_CHISELMAP },
+    { "chiselmap-prefix", 1, NULL, OPT_CHISELMAP_PREFIX },
     { 0,                   0, NULL,  0  }
   };
   /* clang-format on */
@@ -269,6 +277,21 @@ CommonArgs parse_args(int argc, const char *argv[]) {
   while ((o = getopt_long(argc, const_cast<char *const *>(argv), "-s:C:X:I:T:R:W:D:hi:r:m:b:e:F:", long_options,
                           &long_index)) != -1) {
     switch (o) {
+      case OPT_DUMP_CHISELMAP:
+#ifdef ENABLE_CHISEL_MAP
+        args.dump_chiselmap = true;
+#else
+        fprintf(stderr, "ChiselMap was disabled at build time; rebuild with WITH_CHISELMAP=1\n");
+        exit(EINVAL);
+#endif
+        break;
+      case OPT_CHISELMAP_PREFIX:
+        if (!optarg[0]) {
+          fprintf(stderr, "--chiselmap-prefix must not be empty\n");
+          exit(EINVAL);
+        }
+        args.chiselmap_prefix = optarg;
+        break;
       case OPT_DUMP_REFDRIVE_TRACE:
         if (args.refdrive_trace_name)
           throw std::runtime_error("Specify only one RefDriveTrace input/output option");
