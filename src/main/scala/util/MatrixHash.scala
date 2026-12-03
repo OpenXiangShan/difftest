@@ -109,7 +109,8 @@ class MatrixHash(banks: Int, bankBytes: Int, regBytes: Int, rowBytes: Int, ports
   require(entriesPerBank > 1 && isPow2(entriesPerBank))
 
   val io = IO(new Bundle {
-    val in = Input(Vec(ports, new DiffAmuWritebackEvent(banks, bankBytes / 8, addrBits = 8 max log2Ceil(entriesPerBank))))
+    val in =
+      Input(Vec(ports, new DiffAmuWritebackEvent(banks, bankBytes / 8, addrBits = 8.max(log2Ceil(entriesPerBank)))))
     val out = Output(new DiffAmuHashEvent)
   })
 

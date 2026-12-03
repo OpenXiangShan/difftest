@@ -587,7 +587,9 @@ class DiffAmuWritebackEvent(nBanks: Int = 8, wordsPerBank: Int = 4, hasMask: Boo
   override val squashGroup: Seq[String] = Seq("MATRIX")
 }
 
-class DiffAmuWritebackBlock(wordsPerWrite: Int, addrBits: Int = 8) extends AmuWritebackBlock(wordsPerWrite, addrBits) with DifftestBundle {
+class DiffAmuWritebackBlock(wordsPerWrite: Int, addrBits: Int = 8)
+  extends AmuWritebackBlock(wordsPerWrite, addrBits)
+  with DifftestBundle {
   override val desiredCppName: String = "amu_writeback_block"
   override def classArgs: Map[String, Any] = Map("wordsPerWrite" -> wordsPerWrite, "addrBits" -> addrBits)
   override val squashGroup: Seq[String] = Seq("MATRIX")
