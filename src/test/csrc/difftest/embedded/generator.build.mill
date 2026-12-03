@@ -1,0 +1,17 @@
+package build
+
+import mill._
+import mill.scalalib._
+
+// Isolated dependency selection; normal RTL builds keep their build.sc intact.
+object generator extends ScalaModule {
+  def scalaVersion = T { sys.env.getOrElse("EMBEDDED_SCALA_VERSION", "2.13.17") }
+  val embeddedChiselVersion = sys.env.getOrElse("EMBEDDED_CHISEL_VERSION", "7.13.0")
+  def ivyDeps = Agg(ivy"org.chipsalliance::chisel:${embeddedChiselVersion}")
+  def scalacPluginIvyDeps = Agg(ivy"org.chipsalliance:::chisel-plugin:${embeddedChiselVersion}")
+  def scalacOptions = Seq("-language:reflectiveCalls", "-Ymacro-annotations")
+  def sources = T.sources(
+    os.Path(sys.env("RTL_DIFFTEST_SOURCE_ROOT")) / "src/main/scala",
+    os.Path(sys.env("RTL_DIFFTEST_SOURCE_ROOT")) / "src/test/scala/EmbeddedHeaderMain.scala",
+  )
+}

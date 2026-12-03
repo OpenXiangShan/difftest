@@ -36,6 +36,7 @@
 #endif // CONFIG_DIFFTEST_QUERY
 
 Difftest **difftest = NULL;
+#ifndef CONFIG_DIFFTEST_EMBEDDED
 static volatile sig_atomic_t difftest_signal_handling = 0;
 
 static void difftest_signal_handler(int signo) {
@@ -272,6 +273,8 @@ void difftest_replay_head(int head) {
 }
 #endif // CONFIG_DIFFTEST_REPLAY
 
+#endif // !CONFIG_DIFFTEST_EMBEDDED: the embedding process owns its lifecycle/signals.
+
 Difftest::Difftest(int coreid) {
   state = new DiffState(coreid);
 
@@ -332,10 +335,12 @@ Difftest::~Difftest() {
 }
 
 void Difftest::init_checkers() {
+#ifndef CONFIG_DIFFTEST_EMBEDDED
   checkers.push_back(new TimeoutChecker([this]() -> DifftestTrapEvent & { return dut->trap; }, state, proxy));
 
   checkers.push_back(new FirstInstrCommitChecker([this]() -> DifftestInstrCommit & { return dut->commit[0]; }, state,
                                                  proxy, [this]() -> const DiffTestRegState & { return dut->regs; }));
+#endif // Hardware first-commit initialization and cycle watchdog do not apply to embeddings.
 
   // Record stores each cycle; checking waits for their stamps or the complete non-squash batch.
 #ifdef CONFIG_DIFFTEST_STOREEVENT

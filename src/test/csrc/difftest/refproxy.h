@@ -233,7 +233,7 @@ public:
   RefProxy(int coreid, size_t ram_size) : AbstractRefProxy(coreid, ram_size, nullptr, nullptr) {}
   RefProxy(int coreid, size_t ram_size, const char *env, const char *file_path)
       : AbstractRefProxy(coreid, ram_size, env, file_path) {}
-  ~RefProxy();
+  virtual ~RefProxy();
 
   ref_state_t state;
 

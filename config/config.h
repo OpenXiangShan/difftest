@@ -110,10 +110,14 @@ extern unsigned long EMU_FLASH_SIZE;
 // #define DEBUG_SMP
 
 // whether to check memory coherence during refilling
+#ifndef CONFIG_DIFFTEST_EMBEDDED
 #define DEBUG_REFILL
+#endif
 
 // whether to check l1tlb response
+#ifndef CONFIG_DIFFTEST_EMBEDDED
 #define DEBUG_L1TLB
+#endif
 
 // whether to check l2tlb response
 // #define DEBUG_L2TLB

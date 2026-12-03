@@ -98,7 +98,7 @@ WITH_CHISELDB = 0
 WITH_CONSTANTIN = 0
 endif
 
-DIFFTEST_CXXFILES = $(shell find $(DIFFTEST_CSRC_DIR) -name "*.cpp")
+DIFFTEST_CXXFILES = $(shell find "$(DIFFTEST_CSRC_DIR)" -path "$(DIFFTEST_CSRC_DIR)/embedded" -prune -o -name "*.cpp" -print)
 ifeq ($(NO_DIFF), 1)
 SIM_CXXFLAGS += -DCONFIG_NO_DIFFTEST
 else
@@ -358,3 +358,11 @@ else
 endif
 
 .PHONY: sim-verilog emu difftest_verilog clean format scala-format clang-format
+
+# Standalone software embedding; no simulator frontend is required.
+.PHONY: embedded-lib embedded-test
+embedded-lib:
+	$(MAKE) -f embedded.mk embedded
+
+embedded-test:
+	$(MAKE) -f embedded.mk embedded-test

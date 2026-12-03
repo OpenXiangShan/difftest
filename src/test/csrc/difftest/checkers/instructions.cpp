@@ -16,8 +16,10 @@
 
 #include "checkers.h"
 #include "dut.h"
+#ifndef CONFIG_DIFFTEST_EMBEDDED
 #include "flash.h"
 #include "ram.h"
+#endif
 
 bool FirstInstrCommitChecker::get_valid(const DifftestInstrCommit &probe) {
   return !state->has_commit && probe.valid;
@@ -28,6 +30,10 @@ void FirstInstrCommitChecker::clear_valid(DifftestInstrCommit &probe) {
 }
 
 int FirstInstrCommitChecker::check(const DifftestInstrCommit &probe) {
+#ifdef CONFIG_DIFFTEST_EMBEDDED
+  // Embedded clients must initialize the execution-before state explicitly.
+  return STATE_ERROR;
+#else
   Info("The first instruction of core %d has commited. Difftest enabled. \n", state->coreid);
   proxy->flash_init((const uint8_t *)flash_dev.base, flash_dev.img_size, flash_dev.img_path);
   simMemory->clone_on_demand(
@@ -42,9 +48,13 @@ int FirstInstrCommitChecker::check(const DifftestInstrCommit &probe) {
   // If this process is checkpoint wakeuped, simulator's config has already been updated,
   // do not override it.
   return STATE_OK;
+#endif
 }
 
 int TimeoutChecker::check(const DifftestTrapEvent &probe) {
+#ifdef CONFIG_DIFFTEST_EMBEDDED
+  return STATE_ERROR; // Hardware-cycle watchdogs are not registered by an embedded instance.
+#else
   uint64_t cycleCnt = probe.cycleCnt;
   // check whether there're any commits since the simulation starts
   if (!state->has_commit && cycleCnt > state->last_commit_cycle + first_commit_limit) {
@@ -73,6 +83,7 @@ int TimeoutChecker::check(const DifftestTrapEvent &probe) {
   }
 
   return STATE_OK;
+#endif
 }
 
 #define DEBUG_MEM_REGION(v, f) (f <= (DEBUG_MEM_BASE + 0x1000) && f >= DEBUG_MEM_BASE && v)

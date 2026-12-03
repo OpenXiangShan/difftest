@@ -1,0 +1,115 @@
+#ifndef RTL_DIFFTEST_EMBEDDED_H
+#define RTL_DIFFTEST_EMBEDDED_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define RTL_DIFFTEST_ABI_VERSION 1u
+#define RTL_DIFFTEST_REF_PROFILE 0x52564743u
+
+#if defined(__GNUC__)
+#define RTL_DIFFTEST_API __attribute__((visibility("default")))
+#else
+#define RTL_DIFFTEST_API
+#endif
+
+typedef struct rtl_difftest_handle rtl_difftest_handle;
+
+enum rtl_difftest_status {
+    RTL_DIFFTEST_OK = 0,
+    RTL_DIFFTEST_MISMATCH = 1,
+    RTL_DIFFTEST_INVALID = 2,
+    RTL_DIFFTEST_UNSUPPORTED = 3,
+    RTL_DIFFTEST_ERROR = 4
+};
+
+enum rtl_difftest_event_kind {
+    RTL_DIFFTEST_COMMIT = 0,
+    RTL_DIFFTEST_EXCEPTION = 1,
+    RTL_DIFFTEST_INTERRUPT = 2
+};
+
+enum rtl_difftest_write_kind {
+    RTL_DIFFTEST_WRITE_NONE = 0,
+    RTL_DIFFTEST_WRITE_INT = 1,
+    RTL_DIFFTEST_WRITE_FP = 2
+};
+
+enum rtl_difftest_event_flags {
+    RTL_DIFFTEST_SKIP_MMIO = 1u << 0,
+    RTL_DIFFTEST_SKIP_COUNTER = 1u << 1,
+    RTL_DIFFTEST_SC_VALID = 1u << 2,
+    RTL_DIFFTEST_SC_SUCCESS = 1u << 3
+};
+
+typedef struct {
+    uint32_t abi_version;
+    uint32_t struct_size;
+    const char *reference_so;
+    uint64_t ram_base;
+    uint64_t ram_size;
+} rtl_difftest_config;
+
+typedef struct {
+    uint64_t privilege_mode;
+    uint64_t mstatus, sstatus, mepc, sepc, mtval, stval;
+    uint64_t mtvec, stvec, mcause, scause, satp, mip, mie;
+    uint64_t mscratch, sscratch, mideleg, medeleg;
+} rtl_difftest_csr;
+
+typedef struct {
+    uint64_t gpr[32];
+    uint64_t fpr[32];
+    rtl_difftest_csr csr;
+    uint64_t pc;
+    uint64_t fcsr;
+} rtl_difftest_state;
+
+typedef struct {
+    uint32_t struct_size;
+    uint32_t kind;
+    uint64_t sequence;
+    uint64_t cycle;
+    uint64_t pc;
+    uint32_t instruction;
+    uint32_t flags;
+    uint32_t write_kind;
+    uint32_t destination;
+    uint64_t cause;
+} rtl_difftest_event;
+
+typedef struct {
+    uint64_t commits;
+    uint64_t exceptions;
+    uint64_t interrupts;
+    uint64_t mmio_skips;
+    uint64_t counter_skips;
+} rtl_difftest_stats;
+
+RTL_DIFFTEST_API uint32_t rtl_difftest_get_abi_version(void);
+RTL_DIFFTEST_API const char *rtl_difftest_build_info(void);
+RTL_DIFFTEST_API int rtl_difftest_create(const rtl_difftest_config *config,
+    rtl_difftest_handle **handle, char *error, size_t error_size);
+/* Load RAM before initialization. The library copies the supplied bytes. */
+RTL_DIFFTEST_API int rtl_difftest_load_memory(rtl_difftest_handle *handle,
+    uint64_t address, const void *data, size_t size);
+/* Initial state is strictly before the first checked instruction. */
+RTL_DIFFTEST_API int rtl_difftest_initialize(rtl_difftest_handle *handle,
+    const rtl_difftest_state *initial_state);
+/* post_state.pc is the next PC after this single transition. */
+RTL_DIFFTEST_API int rtl_difftest_step(rtl_difftest_handle *handle,
+    const rtl_difftest_event *event, const rtl_difftest_state *post_state);
+RTL_DIFFTEST_API int rtl_difftest_finish(rtl_difftest_handle *handle,
+    rtl_difftest_stats *stats);
+RTL_DIFFTEST_API const char *rtl_difftest_last_error(rtl_difftest_handle *handle);
+RTL_DIFFTEST_API void rtl_difftest_destroy(rtl_difftest_handle *handle);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif
