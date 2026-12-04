@@ -37,6 +37,6 @@ $(PDB_OBJ_DIR)/difftest_wrap.cpp: $(PDB_OBJ_DIR)/python.i
 
 $(PYTHON_DIR)/_difftest.so: $(PDB_OBJ_DIR)/difftest_wrap.cpp
 	cd $(PDB_OBJ_DIR) 					&& \
-	$(CC) $(PDB_CXXFLAGS) $(PDB_CXXFILES)			&& \
-	$(CC) -o $(PYTHON_DIR)/_difftest.so -m64 -shared *.o $(PDB_LD_LIB) $(SIM_LDFLAGS)
+	$(CXX) $(PDB_CXXFLAGS) $(PDB_CXXFILES)			&& \
+	$(CXX) -o $(PYTHON_DIR)/_difftest.so -m64 -shared *.o $(PDB_LD_LIB) $(SIM_LDFLAGS)
 	echo $(SIM_LDFLAGS) > $(PYTHON_DIR)/sim_ld_flags.txt
