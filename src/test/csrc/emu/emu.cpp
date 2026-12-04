@@ -15,6 +15,35 @@
 ***************************************************************************************/
 
 #include "emu.h"
+#include <string>
+#include <cerrno>
+#include <cstring>
+#ifdef ENABLE_CHISEL_MAP
+#include "chisel_map.h"
+#include <spawn.h>
+#include <sys/wait.h>
+extern char **environ;
+
+// Run the optional presentation step only after CSV export, without shell
+// interpretation of paths. Report failure must not discard simulation results.
+static void generate_chiselmap_report(const char *prefix) {
+  const std::string script = std::string(NOOP_HOME) + "/scripts/chiselmap-report.py";
+  char *argv[] = {const_cast<char *>("python3"), const_cast<char *>(script.c_str()),
+                  const_cast<char *>("--"), const_cast<char *>(prefix), nullptr};
+  pid_t pid;
+  int error = posix_spawnp(&pid, "python3", nullptr, nullptr, argv, environ);
+  if (error) {
+    fprintf(stderr, "ChiselMap: cannot start HTML renderer: %s (CSV/TXT saved)\n", strerror(error));
+    return;
+  }
+  int status;
+  pid_t result;
+  do { result = waitpid(pid, &status, 0); } while (result < 0 && errno == EINTR);
+  if (result < 0 || !WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+    fprintf(stderr, "ChiselMap: HTML generation failed (CSV/TXT saved)\n");
+  }
+}
+#endif
 #include "compress.h"
 #include "device.h"
 #include "flash.h"
@@ -152,6 +181,9 @@ Emulator::Emulator(int argc, const char *argv[])
 #ifdef ENABLE_CHISEL_DB
   init_db(args.dump_db, (args.select_db != NULL), args.select_db);
 #endif
+#ifdef ENABLE_CHISEL_MAP
+  init_map(args.dump_chiselmap);
+#endif
 
   if (args.enable_snapshot || args.snapshot_path) {
     dut_ptr->snapshot_init();
@@ -280,6 +312,13 @@ Emulator::~Emulator() {
 #ifdef ENABLE_CHISEL_DB
   if (args.dump_db) {
     save_db(db_filename());
+  }
+#endif
+
+#ifdef ENABLE_CHISEL_MAP
+  if (args.dump_chiselmap) {
+    if (save_maps(args.chiselmap_prefix)) generate_chiselmap_report(args.chiselmap_prefix);
+    else fprintf(stderr, "ChiselMap: final output failed\n");
   }
 #endif
 
@@ -443,6 +482,13 @@ int Emulator::tick() {
       Info("Warmup finished. The performance counters will be dumped and then reset.\n");
       dut_ptr->set_perf_clean(1);
       dut_ptr->set_perf_dump(1);
+#ifdef ENABLE_CHISEL_MAP
+      if (args.dump_chiselmap) {
+        const std::string prefix = std::string(args.chiselmap_prefix) + ".warmup";
+        if (warmup_save_maps(prefix.c_str())) generate_chiselmap_report(prefix.c_str());
+        else fprintf(stderr, "ChiselMap: warmup output failed\n");
+      }
+#endif
       args.warmup_instr = -1;
     }
     if (trap->cycleCnt % args.stat_cycles == args.stat_cycles - 1) {

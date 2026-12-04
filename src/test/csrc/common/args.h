@@ -103,6 +103,8 @@ struct CommonArgs {
   bool enable_fork = false;
   bool enable_runahead = false;
   bool dump_db = false;
+  bool dump_chiselmap = false;
+  const char *chiselmap_prefix = "chiselmap";
   bool trace_is_read = true;
   bool dump_coverage = false;
   bool image_as_footprints = false;
