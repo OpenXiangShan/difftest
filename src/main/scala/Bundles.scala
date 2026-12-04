@@ -174,6 +174,9 @@ class TriggerCSRState extends DifftestBaseBundle {
   val tselect = UInt(64.W)
   val tdata1 = UInt(64.W)
   val tinfo = UInt(64.W)
+  // Zicfiss shadow-stack pointer. Keep this after the trigger CSRs to match
+  // the NEMU difftest register-state layout.
+  val ssp = UInt(64.W)
 }
 
 class ArchRenameTable(numRegs: Int, numPhyRegs: Int) extends DifftestBaseBundle {

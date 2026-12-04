@@ -87,7 +87,7 @@ static const char *regs_name_mcfg[] = {
 };
 
 static const char *regs_name_triggercsr[] = {
-  "tselect", "tdata1", "tinfo"
+  "tselect", "tdata1", "tinfo", "ssp"
 };
 
 /* clang-format on */
