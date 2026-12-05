@@ -285,8 +285,8 @@ static void reduce_fp32_chunks_cpu(const FpPartialBatch &partial, FpChunkBatch &
     const unsigned shift = partial.max_exponent_tokens[output] - partial.c_exponent_tokens[output];
     const uint64_t c = static_cast<uint64_t>(partial.c_significands[output]) << guard_bits;
     const int64_t magnitude = shift_right(c, shift);
-    const int64_t sum = first_halves[output] + second_halves[output] +
-                        (partial.c_signs[output] ? -magnitude : magnitude);
+    const int64_t sum =
+        first_halves[output] + second_halves[output] + (partial.c_signs[output] ? -magnitude : magnitude);
     // The guarded reduction can exceed int32. Preserve its leading bits and
     // adjust the exponent before reusing the FP32 normalizer below.
     const bool rescale = guard_bits && (sum > INT32_MAX || sum < INT32_MIN);
@@ -361,7 +361,8 @@ bool verify_cpu_mma(MmaVerificationBuffer *buffer) {
   } else { // Integer MMA
     uint8_t types1 = buffer->amu_event.types1;
     uint8_t types2 = buffer->amu_event.types2;
-    if ((types1 & 3) != (types2 & 3)) return false;
+    if ((types1 & 3) != (types2 & 3))
+      return false;
     switch (types1 & 3) {
       case 0: return verify_int_mma<false>(buffer);
       case 3: return verify_int_mma<true>(buffer);
@@ -405,7 +406,8 @@ template <cute_mma_model::FloatFormat Format> static bool verify_fp_mma(MmaVerif
         for (int output = 0; output < outputs; ++output) {
           const uint8_t *src2_row = buffer->src2 + static_cast<size_t>(j_base + output) * src_row_bytes;
           prepare_fp32_chunk_cpu(Format, src1_row + static_cast<size_t>(k_base) * src_elem_bytes,
-                                 src2_row + static_cast<size_t>(k_base) * src_elem_bytes, valid_lanes, guard_bits, partial, output);
+                                 src2_row + static_cast<size_t>(k_base) * src_elem_bytes, valid_lanes, guard_bits,
+                                 partial, output);
         }
         reduce_fp32_chunks_cpu(partial, batch, cute_mma_model::uses_second_product_half(Format), guard_bits);
         finish_fp32_chunks_cpu(batch, acc_bits);
@@ -445,7 +447,7 @@ template <bool Packed> static bool verify_int_mma(MmaVerificationBuffer *buffer)
         }
         const int byte_offset = k_base / elems_per_byte;
         acc_bits = reduce_int32_chunk_cpu<Packed>(src1_signed, src2_signed, src1_row + byte_offset,
-                                                 src2_row + byte_offset, valid_lanes, acc_bits, buffer->amu_event.sat);
+                                                  src2_row + byte_offset, valid_lanes, acc_bits, buffer->amu_event.sat);
       }
 
       write_u32(buffer->src3, i, j, result_row_bytes, acc_bits);
