@@ -119,16 +119,25 @@ static constexpr int kMmaReduceWidthBytes = CONFIG_DIFF_MMA_REDUCE_WIDTH_BYTES;
 static constexpr int kMmaReduceWidthBytes = 32;
 #endif
 
+template <bool Packed>
 static uint32_t reduce_int32_chunk_cpu(bool src1_signed, bool src2_signed, const uint8_t *src1, const uint8_t *src2,
                                        int valid_lanes, uint32_t c_bits, bool saturate) {
   using namespace cute_mma_model;
-  int32_t products[kMmaReduceWidthBytes] = {};
+  constexpr int lanes = kMmaReduceWidthBytes * (Packed ? 2 : 1);
+  int32_t products[lanes] = {};
   // Independent products can vectorize without changing the reduction order.
   for (int lane = 0; lane < valid_lanes; ++lane) {
-    products[lane] = decode_int8(src1[lane], src1_signed) * decode_int8(src2[lane], src2_signed);
+    if (Packed) {
+      const int shift = 4 * (lane & 1);
+      const int a = (src1[lane / 2] >> shift) & 15;
+      const int b = (src2[lane / 2] >> shift) & 15;
+      products[lane] = (src1_signed && a >= 8 ? a - 16 : a) * (src2_signed && b >= 8 ? b - 16 : b);
+    } else {
+      products[lane] = decode_int8(src1[lane], src1_signed) * decode_int8(src2[lane], src2_signed);
+    }
   }
 
-  const int groups_per_half = kMmaReduceWidthBytes / 8;
+  const int groups_per_half = lanes / 8;
   int64_t first_half = 0;
   int64_t second_half = 0;
   for (int group = 0; group < groups_per_half * 2; ++group) {
@@ -182,7 +191,7 @@ __attribute__((noipa))
 #endif
 static void
 prepare_fp32_chunk_cpu(cute_mma_model::FloatFormat format, const uint8_t *src1, const uint8_t *src2, int valid_lanes,
-                       FpPartialBatch &batch, int output) {
+                       unsigned guard_bits, FpPartialBatch &batch, int output) {
   using namespace cute_mma_model;
   const int elem_bytes = source_bytes(format);
   const int lane_capacity = kMmaReduceWidthBytes / elem_bytes;
@@ -236,7 +245,9 @@ prepare_fp32_chunk_cpu(cute_mma_model::FloatFormat format, const uint8_t *src1, 
     const bool zero = ((first_a_flags[lane] | first_b_flags[lane]) & 2u) != 0;
     const ProductTerm product = {sign, zero ? 0 : first_a_exponents[lane] + first_b_exponents[lane] + 511,
                                  a_significands[lane] * b_significands[lane], false, false};
-    aligned[lane] = align_product(product, max_exponent_token);
+    const uint64_t magnitude = static_cast<uint64_t>(product.significand) << (3 + guard_bits);
+    const int64_t term = shift_right(magnitude, max_exponent_token - product.exponent_token);
+    aligned[lane] = sign ? -term : term;
   }
 
   const int groups_per_half = kMmaReduceWidthBytes / 8;
@@ -254,7 +265,8 @@ prepare_fp32_chunk_cpu(cute_mma_model::FloatFormat format, const uint8_t *src1, 
   batch.exception_masks[output] = exception_mask;
 }
 
-static void reduce_fp32_chunks_cpu(const FpPartialBatch &partial, FpChunkBatch &batch, bool use_second_half) {
+static void reduce_fp32_chunks_cpu(const FpPartialBatch &partial, FpChunkBatch &batch, bool use_second_half,
+                                   unsigned guard_bits) {
   using namespace cute_mma_model;
   const int groups_per_half = kMmaReduceWidthBytes / 8;
   int64_t first_halves[kFpOutputBatch] = {};
@@ -262,36 +274,24 @@ static void reduce_fp32_chunks_cpu(const FpPartialBatch &partial, FpChunkBatch &
   // Parallelize independent outputs, keeping each half's group order and wrap32.
   for (int group = 0; group < groups_per_half; ++group) {
     for (int output = 0; output < kFpOutputBatch; ++output) {
-      first_halves[output] = fixed_add(first_halves[output], partial.group_sums[group][output], 32);
+      first_halves[output] += partial.group_sums[group][output];
       if (use_second_half) {
         second_halves[output] =
             fixed_add(second_halves[output], partial.group_sums[groups_per_half + group][output], 32);
       }
     }
   }
-  uint32_t c_magnitudes[kFpOutputBatch];
   for (int output = 0; output < kFpOutputBatch; ++output) {
     const unsigned shift = partial.max_exponent_tokens[output] - partial.c_exponent_tokens[output];
-    // C's zero-extended 32-bit significand is zero after any right shift of 32 or more.
-    c_magnitudes[output] =
-        (partial.c_significands[output] >> (shift & 31u)) & (0u - static_cast<uint32_t>(shift < 32u));
-  }
-  int64_t aligned_cs[kFpOutputBatch];
-  for (int output = 0; output < kFpOutputBatch; ++output) {
-    const int64_t magnitude = c_magnitudes[output];
-    aligned_cs[output] = partial.c_signs[output] != 0 ? -magnitude : magnitude;
-  }
-  for (int output = 0; output < kFpOutputBatch; ++output) {
-    first_halves[output] = fixed_add(first_halves[output], aligned_cs[output], 32);
-  }
-  if (use_second_half) {
-    for (int output = 0; output < kFpOutputBatch; ++output) {
-      first_halves[output] = fixed_add(first_halves[output], second_halves[output], 32);
-    }
-  }
-  for (int output = 0; output < kFpOutputBatch; ++output) {
-    batch.reduce_bits[output] = static_cast<uint32_t>(first_halves[output]);
-    batch.max_exponent_tokens[output] = partial.max_exponent_tokens[output];
+    const uint64_t c = static_cast<uint64_t>(partial.c_significands[output]) << guard_bits;
+    const int64_t magnitude = shift_right(c, shift);
+    const int64_t sum = first_halves[output] + second_halves[output] +
+                        (partial.c_signs[output] ? -magnitude : magnitude);
+    // The guarded reduction can exceed int32. Preserve its leading bits and
+    // adjust the exponent before reusing the FP32 normalizer below.
+    const bool rescale = guard_bits && (sum > INT32_MAX || sum < INT32_MIN);
+    batch.reduce_bits[output] = static_cast<uint32_t>(rescale ? sum / 2 : sum);
+    batch.max_exponent_tokens[output] = partial.max_exponent_tokens[output] - guard_bits + rescale;
     batch.exception_masks[output] = partial.exception_masks[output];
   }
 }
@@ -341,7 +341,7 @@ static inline void write_u32(uint8_t *data, size_t index0, size_t index1, size_t
 }
 
 template <cute_mma_model::FloatFormat Format> static bool verify_fp_mma(MmaVerificationBuffer *buffer);
-template <class src1_t, class src2_t> static bool verify_int_mma(MmaVerificationBuffer *buffer);
+template <bool Packed> static bool verify_int_mma(MmaVerificationBuffer *buffer);
 
 bool verify_cpu_mma(MmaVerificationBuffer *buffer) {
   if (!is_mma_32bit_result_type(buffer->amu_event.typed)) {
@@ -361,12 +361,10 @@ bool verify_cpu_mma(MmaVerificationBuffer *buffer) {
   } else { // Integer MMA
     uint8_t types1 = buffer->amu_event.types1;
     uint8_t types2 = buffer->amu_event.types2;
-    int op = ((types1 & 0x4) >> 1) | ((types2 & 0x4) >> 2);
-    switch (op) {
-      case 0: return verify_int_mma<uint8_t, uint8_t>(buffer);
-      case 1: return verify_int_mma<uint8_t, int8_t>(buffer);
-      case 2: return verify_int_mma<int8_t, uint8_t>(buffer);
-      case 3: return verify_int_mma<int8_t, int8_t>(buffer);
+    if ((types1 & 3) != (types2 & 3)) return false;
+    switch (types1 & 3) {
+      case 0: return verify_int_mma<false>(buffer);
+      case 3: return verify_int_mma<true>(buffer);
       default: return false;
     }
   }
@@ -399,13 +397,17 @@ template <cute_mma_model::FloatFormat Format> static bool verify_fp_mma(MmaVerif
         // Inactive outputs stay zero and never load or decode a source row.
         FpPartialBatch partial = {};
         FpChunkBatch batch;
+        // FPEv3 carries two bits below the FP32 significand through the
+        // high-precision product and accumulator alignment stages.
+        constexpr unsigned guard_bits =
+            Format == cute_mma_model::FloatFormat::Fp16 || Format == cute_mma_model::FloatFormat::Tf32 ? 2 : 0;
         initialize_fp32_chunks_cpu(acc_bits, partial);
         for (int output = 0; output < outputs; ++output) {
           const uint8_t *src2_row = buffer->src2 + static_cast<size_t>(j_base + output) * src_row_bytes;
           prepare_fp32_chunk_cpu(Format, src1_row + static_cast<size_t>(k_base) * src_elem_bytes,
-                                 src2_row + static_cast<size_t>(k_base) * src_elem_bytes, valid_lanes, partial, output);
+                                 src2_row + static_cast<size_t>(k_base) * src_elem_bytes, valid_lanes, guard_bits, partial, output);
         }
-        reduce_fp32_chunks_cpu(partial, batch, cute_mma_model::uses_second_product_half(Format));
+        reduce_fp32_chunks_cpu(partial, batch, cute_mma_model::uses_second_product_half(Format), guard_bits);
         finish_fp32_chunks_cpu(batch, acc_bits);
       }
 
@@ -418,15 +420,16 @@ template <cute_mma_model::FloatFormat Format> static bool verify_fp_mma(MmaVerif
   return compare_mma_rows(buffer->dut_result.get(), buffer->src3, tile_m, tile_n * sizeof(uint32_t));
 }
 
-template <class src1_t, class src2_t> static bool verify_int_mma(MmaVerificationBuffer *buffer) {
+template <bool Packed> static bool verify_int_mma(MmaVerificationBuffer *buffer) {
   const int tile_m = buffer->amu_event.mtilem;
   const int tile_k = buffer->amu_event.mtilek;
   const int tile_n = buffer->amu_event.mtilen;
-  const int reduce_chunk_elems = kMmaReduceWidthBytes;
+  const int elems_per_byte = Packed ? 2 : 1;
+  const int reduce_chunk_elems = kMmaReduceWidthBytes * elems_per_byte;
   const size_t src_row_bytes = kMmaSourceRowBytes;
   const size_t result_row_bytes = kMmaResultRowBytes;
-  const bool src1_signed = std::is_signed<src1_t>::value;
-  const bool src2_signed = std::is_signed<src2_t>::value;
+  const bool src1_signed = (buffer->amu_event.types1 & 4) != 0;
+  const bool src2_signed = (buffer->amu_event.types2 & 4) != 0;
 
   // Follow the same ReducePE chunk boundaries for wrapping and saturation.
   for (int i = 0; i < tile_m; ++i) {
@@ -440,8 +443,9 @@ template <class src1_t, class src2_t> static bool verify_int_mma(MmaVerification
         if (valid_lanes > reduce_chunk_elems) {
           valid_lanes = reduce_chunk_elems;
         }
-        acc_bits = reduce_int32_chunk_cpu(src1_signed, src2_signed, src1_row + k_base, src2_row + k_base, valid_lanes,
-                                          acc_bits, buffer->amu_event.sat);
+        const int byte_offset = k_base / elems_per_byte;
+        acc_bits = reduce_int32_chunk_cpu<Packed>(src1_signed, src2_signed, src1_row + byte_offset,
+                                                 src2_row + byte_offset, valid_lanes, acc_bits, buffer->amu_event.sat);
       }
 
       write_u32(buffer->src3, i, j, result_row_bytes, acc_bits);
