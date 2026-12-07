@@ -21,6 +21,12 @@
 
 #ifdef CONFIG_DIFFTEST_FAST_REF
 bool Difftest::set_ref_mode(RefExecMode mode) {
+#if defined(CONFIG_DIFFTEST_EVUSTOREEVENT) || defined(CONFIG_DIFFTEST_EVUCOMPLETIONEVENT)
+  if (mode == REF_EXEC_FAST) {
+    fprintf(stderr, "Asynchronous EVU checking requires SLOW reference mode\n");
+    return false;
+  }
+#endif
   bool with_fork = false;
 #ifdef CONFIG_DIFFTEST_FORK_REF
   with_fork = difftest_ref_fork_enabled();

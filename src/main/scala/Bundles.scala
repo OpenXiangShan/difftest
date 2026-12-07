@@ -260,6 +260,38 @@ class SbufferEvent extends DifftestBaseBundle with HasValid {
   val mask = UInt(64.W)
 }
 
+class EvuStoreEvent extends DifftestBaseBundle with HasValid {
+  val addr = UInt(64.W)
+  val data = Vec(64, UInt(8.W))
+  val mask = UInt(64.W)
+}
+
+class EvuCompletionEvent extends DifftestBaseBundle with HasValid {
+  val vxsat = Bool()
+  val pc = UInt(64.W)
+  val instr = UInt(32.W)
+  val fflags = UInt(5.W)
+  val exception = Bool()
+  val cause = UInt(4.W)
+}
+
+class EvuDrainEvent extends DifftestBaseBundle with HasValid {
+  val fflags = UInt(5.W)
+  val exception = Bool()
+  val cause = UInt(4.W)
+  val pc = UInt(64.W)
+  val tval = UInt(64.W)
+  val tvalValid = Bool()
+}
+
+class EvuVrfState(val words: Int) extends DifftestBaseBundle with HasValid {
+  val value = Vec(words, UInt(64.W))
+}
+
+class EvuCSRState extends DifftestBaseBundle with HasValid {
+  val value = Vec(13, UInt(64.W))
+}
+
 class MatrixStoreEvent(val storeBytes: Int = 64) extends DifftestBaseBundle with HasValid {
   require(storeBytes > 0 && storeBytes <= 64, s"Matrix store width must be within [1, 64] bytes, got $storeBytes")
 

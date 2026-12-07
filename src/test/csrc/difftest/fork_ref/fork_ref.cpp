@@ -344,7 +344,8 @@ int difftest_ref_fork_start(uint64_t fork_interval_ms) {
   if (!difftest[0]->proxy->require_exec_mode_interfaces(true))
     return -1;
   interval_ms = fork_interval_ms;
-#if defined(CONFIG_DIFFTEST_LOADEVENT) || defined(CONFIG_DIFFTEST_STOREEVENT) ||                \
+#if defined(CONFIG_DIFFTEST_EVUSTOREEVENT) || defined(CONFIG_DIFFTEST_EVUCOMPLETIONEVENT) ||   \
+    defined(CONFIG_DIFFTEST_LOADEVENT) || defined(CONFIG_DIFFTEST_STOREEVENT) ||                \
     defined(CONFIG_DIFFTEST_STOREHASHEVENT) || defined(CONFIG_DIFFTEST_ARCHINTDELAYEDUPDATE) || \
     defined(CONFIG_DIFFTEST_ARCHFPDELAYEDUPDATE) || defined(CONFIG_DIFFTEST_AMUCTRLEVENT) ||    \
     defined(CONFIG_DIFFTEST_CMOINVALEVENT) || defined(CONFIG_DIFFTEST_MSYNCEVENT) ||            \
