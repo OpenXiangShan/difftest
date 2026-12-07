@@ -28,29 +28,6 @@ GSIM_GEN_CSRC_DIR = $(GSIM_EMU_BUILD_DIR)/model
 GSIM_FLAGS = --supernode-max-size=15 --cpp-max-size-KB=8192 --sep-mod=__DOT__ --sep-aggr=__DOT__
 GSIM_GEN_STAMP = $(GSIM_EMU_BUILD_DIR)/.gsim-generated
 
-# Keep the gsim observation ABI adapter inside the managed build graph.  The
-# generated C++ calls ConstantinReader/Writer names, while the implementation
-# uses Constantin read and ChiselDB write names.
-GSIM_ADAPTER_GENERATOR = $(NOOP_HOME)/scripts/gsim/generate_observation_adapters.py
-GSIM_ADAPTER_WRITERS = $(NOOP_HOME)/scripts/gsim/observation_adapter_writers.cpp
-GSIM_ADAPTER_SRC = $(GSIM_EMU_BUILD_DIR)/gsim_observation_adapters.cpp
-# Runtime files are emitted during elaboration; keep DB-off builds optional.
-GSIM_PERFCCT_DEPS = $(wildcard $(BUILD_DIR)/perfCCT.cpp $(BUILD_DIR)/perfCCT.h)
-GSIM_ADAPTER_DEPS = $(GSIM_GEN_STAMP) $(GSIM_GEN_CSRC_DIR)/$(SIM_TOP).h \
-                    $(GSIM_ADAPTER_GENERATOR) $(GSIM_ADAPTER_WRITERS) $(GSIM_PERFCCT_DEPS)
-
-$(GSIM_GEN_CSRC_DIR)/$(SIM_TOP).h: $(GSIM_GEN_STAMP)
-	@test -s $@
-
-$(GSIM_ADAPTER_SRC): $(GSIM_ADAPTER_DEPS)
-	@mkdir -p $(@D)
-	python3 $(GSIM_ADAPTER_GENERATOR) \
-		--header $(GSIM_GEN_CSRC_DIR)/$(SIM_TOP).h \
-		--writer-source $(GSIM_ADAPTER_WRITERS) \
-		$(if $(wildcard $(BUILD_DIR)/perfCCT.cpp),--perf-cct-source $(BUILD_DIR)/perfCCT.cpp) \
-		$(if $(wildcard $(BUILD_DIR)/perfCCT.h),--perf-cct-header $(BUILD_DIR)/perfCCT.h) \
-		--output $@
-
 
 # Gsim writes the shared header while emitting the split C++ model.  The
 # compiler must not observe that directory until emission has completed.
@@ -74,7 +51,8 @@ gsim-gen-cpp: $(GSIM_GEN_STAMP)
 
 GSIM_OTHER_CSRC_DIR = $(abspath ./src/test/csrc/gsim)
 GSIM_CXXFILES = $(EMU_CXXFILES) $(shell find $(GSIM_OTHER_CSRC_DIR) -name "*.cpp")
-GSIM_CXXFILES += $(GSIM_ADAPTER_SRC)
+# Source-generated Writer callbacks also provide no-op implementations for DB-off builds.
+GSIM_CXXFILES += $(wildcard $(BUILD_DIR)/chisel_db_gsim.cpp)
 # We need to replace extra '\' as this is native in Makefile for GSIM
 GSIM_CXXFLAGS = $(subst \\\",\", $(EMU_CXXFLAGS))
 GSIM_CXXFLAGS += -I$(GSIM_OTHER_CSRC_DIR) -I$(GSIM_GEN_CSRC_DIR)/ -DGSIM
@@ -110,8 +88,8 @@ $(foreach x, $(shell find $(GSIM_GEN_CSRC_DIR) -name "*.cpp" 2> /dev/null), $(ev
 
 $(eval $(call GSIM_LD_TEMPLATE, $(GSIM_EMU_TARGET), $(GSIM_EMU_OBJS), $(GSIM_LDFLAGS)))
 
-$(GSIM_EMU_BUILD_DIR)/other/gsim_observation_adapters.o: $(GSIM_PERFCCT_DEPS)
 $(GSIM_EMU_BUILD_DIR)/other/perfCCT.o: $(wildcard $(BUILD_DIR)/perfCCT.h)
+$(GSIM_EMU_BUILD_DIR)/other/chisel_db.o: $(wildcard $(BUILD_DIR)/chisel_db.h)
 
 gsim-build-emu: $(GSIM_EMU_TARGET)
 

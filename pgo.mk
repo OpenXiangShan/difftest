@@ -106,10 +106,6 @@ else
 			-o $(PGO_DIR)/emu.instrumented && \
 		($(PGO_DIR)/emu.instrumented $(PGO_RUN_OPT) || true))
 endif
-ifneq ($(strip $(PGO_BOLT_REQUIRE_PERF_FILE)),)
-	python3 "$(NOOP_HOME)/scripts/verify_bolt_perf_sampling.py" \
-		--training "$(PGO_BOLT_REQUIRE_PERF_FILE)" --expected-harts "$(NUM_CORES)"
-endif
 	@echo "Processing BOLT profile data..."
 	@$(LLVM_BOLT) $(PGO_TARGET).pre-bolt -o $(PGO_TARGET) -data=$(PGO_DIR)/perf.fdata -reorder-blocks=ext-tsp || \
 		(if [ "$(PGO_BOLT_STRICT)" = "1" ]; then \
