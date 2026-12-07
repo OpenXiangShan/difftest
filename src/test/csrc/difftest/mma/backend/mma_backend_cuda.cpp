@@ -47,12 +47,17 @@ bool select_cuda_mma_type(const DifftestAmuCtrlEvent &event, CudaMmaType *type) 
     }
   }
 
-  int op = ((event.types1 & 0x4) >> 1) | ((event.types2 & 0x4) >> 2);
+  const uint8_t width = event.types1 & 3;
+  if (width != (event.types2 & 3) || (width != 0 && width != 3))
+    return false;
+
+  const bool packed = width == 3;
+  const int op = ((event.types1 & 0x4) >> 1) | ((event.types2 & 0x4) >> 2);
   switch (op) {
-    case 0: *type = CudaMmaType::U8U8; return true;
-    case 1: *type = CudaMmaType::U8S8; return true;
-    case 2: *type = CudaMmaType::S8U8; return true;
-    case 3: *type = CudaMmaType::S8S8; return true;
+    case 0: *type = packed ? CudaMmaType::U4U4 : CudaMmaType::U8U8; return true;
+    case 1: *type = packed ? CudaMmaType::U4S4 : CudaMmaType::U8S8; return true;
+    case 2: *type = packed ? CudaMmaType::S4U4 : CudaMmaType::S8U8; return true;
+    case 3: *type = packed ? CudaMmaType::S4S4 : CudaMmaType::S8S8; return true;
     default: return false;
   }
 }
