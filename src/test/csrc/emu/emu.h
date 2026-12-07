@@ -22,6 +22,7 @@
 #include "dut.h"
 #include "lightsss.h"
 #include "simulator.h"
+#include <string>
 #include <sys/types.h>
 
 class Emulator final : public DUT {
@@ -30,6 +31,9 @@ private:
 
   bool force_dump_wave = false;
   CommonArgs args;
+#ifdef ENABLE_CHISEL_MAP
+  std::string chiselmap_output_prefix;
+#endif
   LightSSS *lightsss = NULL;
 #if VM_COVERAGE == 1
   VerilatedCovContext *coverage = NULL;

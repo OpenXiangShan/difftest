@@ -147,7 +147,8 @@ static inline void print_help(const char *file) {
 #endif
 #ifdef ENABLE_CHISEL_MAP
   printf("      --dump-chiselmap       collect and save ChiselMap aggregates (default: off)\n");
-  printf("      --chiselmap-prefix=P   output filename prefix (default: chiselmap)\n");
+  printf("      --chiselmap-prefix=P   create a new P.run.* directory for each export run (default: %s)\n",
+         CommonArgs::DefaultChiselMapPrefix);
 #endif
   printf("  -F, --flash                the flash bin file for simulation\n");
   printf("      --sim-run-ahead        let a fork of simulator run ahead of commit for perf analysis\n");

@@ -15,35 +15,6 @@
 ***************************************************************************************/
 
 #include "emu.h"
-#include <string>
-#include <cerrno>
-#include <cstring>
-#ifdef ENABLE_CHISEL_MAP
-#include "chisel_map.h"
-#include <spawn.h>
-#include <sys/wait.h>
-extern char **environ;
-
-// Run the optional presentation step only after CSV export, without shell
-// interpretation of paths. Report failure must not discard simulation results.
-static void generate_chiselmap_report(const char *prefix) {
-  const std::string script = std::string(NOOP_HOME) + "/scripts/chiselmap-report.py";
-  char *argv[] = {const_cast<char *>("python3"), const_cast<char *>(script.c_str()),
-                  const_cast<char *>("--"), const_cast<char *>(prefix), nullptr};
-  pid_t pid;
-  int error = posix_spawnp(&pid, "python3", nullptr, nullptr, argv, environ);
-  if (error) {
-    fprintf(stderr, "ChiselMap: cannot start HTML renderer: %s (CSV/TXT saved)\n", strerror(error));
-    return;
-  }
-  int status;
-  pid_t result;
-  do { result = waitpid(pid, &status, 0); } while (result < 0 && errno == EINTR);
-  if (result < 0 || !WIFEXITED(status) || WEXITSTATUS(status) != 0) {
-    fprintf(stderr, "ChiselMap: HTML generation failed (CSV/TXT saved)\n");
-  }
-}
-#endif
 #include "compress.h"
 #include "device.h"
 #include "flash.h"
@@ -72,6 +43,68 @@ static void generate_chiselmap_report(const char *prefix) {
 #include "simfrontend.h"
 #endif // PLUGIN_SIMFRONTEND
 
+#include <string>
+#include <cerrno>
+#include <cstring>
+#ifdef ENABLE_CHISEL_MAP
+#include "chisel_map.h"
+#include <cstdlib>
+#include <filesystem>
+#include <spawn.h>
+#include <sys/wait.h>
+extern char **environ;
+
+static std::string create_chiselmap_output_prefix(const char *prefix) {
+  namespace fs = std::filesystem;
+  const fs::path requested(prefix);
+  const fs::path stem = requested.filename();
+  const fs::path parent = requested.parent_path();
+  if (stem.empty() || stem == "." || stem == "..") {
+    fprintf(stderr, "ChiselMap: --chiselmap-prefix must end with a filename: %s\n", prefix);
+    std::exit(EXIT_FAILURE);
+  }
+
+  std::error_code error;
+  if (!parent.empty()) {
+    fs::create_directories(parent, error);
+    if (error) {
+      fprintf(stderr, "ChiselMap: cannot create %s: %s\n", parent.c_str(), error.message().c_str());
+      std::exit(EXIT_FAILURE);
+    }
+  }
+
+  // Reserve a fresh directory atomically, including when another EMU uses the same prefix.
+  std::string directory = (parent / (stem.string() + ".run.XXXXXX")).string();
+  if (!mkdtemp(directory.data())) {
+    const int directory_error = errno;
+    fprintf(stderr, "ChiselMap: cannot create %s: %s\n", directory.c_str(), strerror(directory_error));
+    std::exit(EXIT_FAILURE);
+  }
+  printf("ChiselMap output directory: %s\n", directory.c_str());
+  return (fs::path(directory) / stem).string();
+}
+
+// Run the optional presentation step only after CSV export, without shell
+// interpretation of paths. Report failure must not discard simulation results.
+static void generate_chiselmap_report(const char *prefix) {
+  const std::string script = std::string(NOOP_HOME) + "/scripts/chiselmap/chiselmap-report.py";
+  char *argv[] = {const_cast<char *>("python3"), const_cast<char *>(script.c_str()),
+                  const_cast<char *>("--"), const_cast<char *>(prefix), nullptr};
+  pid_t pid;
+  int error = posix_spawnp(&pid, "python3", nullptr, nullptr, argv, environ);
+  if (error) {
+    fprintf(stderr, "ChiselMap: cannot start HTML renderer: %s (CSV/TXT saved)\n", strerror(error));
+    return;
+  }
+  int status;
+  pid_t result;
+  do { result = waitpid(pid, &status, 0); } while (result < 0 && errno == EINTR);
+  if (result < 0 || !WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+    fprintf(stderr, "ChiselMap: HTML generation failed (CSV/TXT saved)\n");
+  }
+}
+#endif
+
 extern remote_bitbang_t *jtag;
 
 Emulator::Emulator(int argc, const char *argv[])
@@ -93,6 +126,11 @@ Emulator::Emulator(int argc, const char *argv[])
 #endif // VERILATOR
 
   args = parse_args(argc, argv);
+#ifdef ENABLE_CHISEL_MAP
+  if (args.dump_chiselmap) {
+    chiselmap_output_prefix = create_chiselmap_output_prefix(args.chiselmap_prefix);
+  }
+#endif
 #ifdef VERILATOR
   Verilated::commandArgs(argc, argv); // Prepare extra args for TLMonitor
 #endif
@@ -318,8 +356,20 @@ Emulator::~Emulator() {
 
 #ifdef ENABLE_CHISEL_MAP
   if (args.dump_chiselmap) {
-    if (save_maps(args.chiselmap_prefix)) generate_chiselmap_report(args.chiselmap_prefix);
+    if (save_maps(chiselmap_output_prefix.c_str())) generate_chiselmap_report(chiselmap_output_prefix.c_str());
     else fprintf(stderr, "ChiselMap: final output failed\n");
+
+    const std::string warmup_prefix = chiselmap_output_prefix + ".warmup";
+    switch (retry_warmup_save_maps(warmup_prefix.c_str())) {
+      case ChiselMapWarmupRetry::Saved:
+        generate_chiselmap_report(warmup_prefix.c_str());
+        break;
+      case ChiselMapWarmupRetry::Failed:
+        fprintf(stderr, "ChiselMap: warmup output is incomplete after retry: %s\n", warmup_prefix.c_str());
+        break;
+      case ChiselMapWarmupRetry::NotPending:
+        break;
+    }
   }
 #endif
 
@@ -548,9 +598,9 @@ int Emulator::tick() {
       dut_ptr->set_perf_dump(1);
 #ifdef ENABLE_CHISEL_MAP
       if (args.dump_chiselmap) {
-        const std::string prefix = std::string(args.chiselmap_prefix) + ".warmup";
+        const std::string prefix = chiselmap_output_prefix + ".warmup";
         if (warmup_save_maps(prefix.c_str())) generate_chiselmap_report(prefix.c_str());
-        else fprintf(stderr, "ChiselMap: warmup output failed\n");
+        else fprintf(stderr, "ChiselMap: warmup output failed, will retry at exit: %s\n", prefix.c_str());
       }
 #endif
       args.warmup_instr = -1;
@@ -863,6 +913,14 @@ void Emulator::snapshot_load(const char *filename) {
 
 void Emulator::fork_child_init() {
   dut_ptr->atClone();
+
+#ifdef ENABLE_CHISEL_MAP
+  // The replay child inherits the parent's output directory. Only the parent exports.
+  if (args.dump_chiselmap) {
+    args.dump_chiselmap = false;
+    init_map(false);
+  }
+#endif
 
   FORK_PRINTF("the oldest checkpoint start to dump wave and dump nemu log...\n")
 
