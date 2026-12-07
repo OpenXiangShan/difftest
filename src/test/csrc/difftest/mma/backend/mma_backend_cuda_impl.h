@@ -33,6 +33,10 @@ enum class CudaMmaType : uint8_t {
   Fp16ToFp32 = 11,
   Bf16ToFp32 = 12,
   Tf32ToFp32 = 13,
+  U4U4 = 14,
+  U4S4 = 15,
+  S4U4 = 16,
+  S4S4 = 17,
 };
 
 #ifdef CONFIG_DIFFTEST_AMUCTRLEVENT
