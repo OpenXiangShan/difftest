@@ -81,7 +81,7 @@ object MatrixHash {
   // accepted writes to that same instruction; they never complete independently.
   def apply(banks: Int, bankBytes: Int, regBytes: Int, rowBytes: Int, ports: Int): Vec[DiffAmuWritebackEvent] = {
     val module = Module(new MatrixHash(banks, bankBytes, regBytes, rowBytes, ports))
-    val writes = Wire(Vec(ports, new DiffAmuWritebackEvent(banks, bankBytes / 8)))
+    val writes = Wire(chiselTypeOf(module.io.in))
     writes.foreach(_.halfMask.get.foreach(_ := 0.U))
     module.io.in := writes
     DifftestModule(new DiffAmuHashEvent) := module.io.out
@@ -106,10 +106,11 @@ class MatrixHash(banks: Int, bankBytes: Int, regBytes: Int, rowBytes: Int, ports
   private val chunksPerRow = rowBytes / bankBytes
   private val contributionLatency = 3
   private val completionLatency = contributionLatency + 1
-  require(entriesPerBank > 1 && entriesPerBank <= 256 && isPow2(entriesPerBank))
+  require(entriesPerBank > 1 && isPow2(entriesPerBank))
 
   val io = IO(new Bundle {
-    val in = Input(Vec(ports, new DiffAmuWritebackEvent(banks, bankBytes / 8)))
+    val in =
+      Input(Vec(ports, new DiffAmuWritebackEvent(banks, bankBytes / 8, addrBits = 8.max(log2Ceil(entriesPerBank)))))
     val out = Output(new DiffAmuHashEvent)
   })
 
