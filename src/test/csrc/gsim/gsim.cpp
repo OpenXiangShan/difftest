@@ -15,6 +15,10 @@
 
 #include "simulator.h"
 
+#if defined(ENABLE_CHISEL_DB) && __has_include("perfCCT.h")
+#include "perfCCT.h"
+#endif
+
 GsimSim::GsimSim() : dut(new SSimTop) {
 #ifdef GSIM_HAS_ASSERT_HANDLER
   dut->register_assert(xs_assert_v2);
@@ -30,6 +34,9 @@ void GsimSim::single_cycle(const std::function<void()> &memory_tick, const std::
   const bool dump = should_dump();
   memory_tick();
   step();
+#ifdef CHISEL_DB_GSIM_PERFCCT
+  perfcct_gsim_tick();
+#endif
   if (dump)
     waveform_tick();
   step_uart();
