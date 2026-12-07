@@ -45,6 +45,8 @@ void VerilatorSim::configure_clocks(uint32_t core_half_period, uint32_t accelera
   accelerator_clock_half_period = accelerator_half_period;
   set_clock(0);
   set_accelerator_clock(0);
+  // Initialize both clock domains under reset before the first evaluation.
+  set_reset(1);
   step();
 #endif // CONFIG_HAS_ACCELERATOR_CLOCK
 }
