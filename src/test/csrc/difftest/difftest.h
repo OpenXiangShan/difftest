@@ -282,6 +282,9 @@ private:
   } replay_status;
 
   uint8_t *proxy_reg_ss = NULL;
+#if defined(CONFIG_DIFFTEST_EVUSTOREEVENT) && defined(CONFIG_DIFFTEST_EVUCOMPLETIONEVENT)
+  std::vector<uint8_t> evu_replay_state_ss;
+#endif
   uint64_t squash_csr_buf[4096];
 #ifdef CONFIG_DIFFTEST_AMUCTRLEVENT
   std::vector<uint8_t> ame_replay_state_ss;

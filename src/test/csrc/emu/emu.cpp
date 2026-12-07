@@ -154,6 +154,9 @@ Emulator::Emulator(int argc, const char *argv[])
 #endif
 
   if (args.enable_snapshot || args.snapshot_path) {
+#if defined(CONFIG_DIFFTEST_EVUSTOREEVENT) && defined(CONFIG_DIFFTEST_EVUCOMPLETIONEVENT)
+    Assert(false, "File snapshots do not store the reference EVU register bank and pending commands");
+#endif
     dut_ptr->snapshot_init();
 
     if (args.snapshot_path) {

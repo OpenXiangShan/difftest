@@ -574,10 +574,9 @@ bool Difftest::in_replay_range() {
 
 void Difftest::replay_snapshot() {
 #if defined(CONFIG_DIFFTEST_EVUSTOREEVENT) && defined(CONFIG_DIFFTEST_EVUCOMPLETIONEVENT)
-  uint64_t evu_context[13] = {};
-  Assert(proxy->evu_get_csr(evu_context, sizeof(evu_context)) == 0 &&
-           evu_context[7] == 0 && proxy->evu_reg_valid() == 0 && proxy->evu_pending() == 0,
-         "EVU context/VRF/job replay is not supported by the legacy snapshot format");
+  evu_replay_state_ss.resize(proxy->evu_replay_size());
+  Assert(proxy->evu_replay_save(evu_replay_state_ss.data(), evu_replay_state_ss.size()) == 0,
+         "Cannot save EVU replay state");
 #endif
   state->replay_snapshot();
   memcpy(proxy_reg_ss, &proxy->state, sizeof(ref_state_t));
@@ -616,6 +615,10 @@ void Difftest::do_replay() {
   memcpy(&proxy->state, proxy_reg_ss, sizeof(ref_state_t));
   proxy->ref_regcpy(&proxy->state, DUT_TO_REF, false);
   proxy->ref_csrcpy(squash_csr_buf, DUT_TO_REF);
+#if defined(CONFIG_DIFFTEST_EVUSTOREEVENT) && defined(CONFIG_DIFFTEST_EVUCOMPLETIONEVENT)
+  Assert(proxy->evu_replay_restore(evu_replay_state_ss.data(), evu_replay_state_ss.size()) == 0,
+         "Cannot restore EVU replay state");
+#endif
 #ifdef CONFIG_DIFFTEST_AMUCTRLEVENT
   if (!ame_replay_state_ss.empty()) {
     proxy->ame_replay_state_restore(ame_replay_state_ss.data());

@@ -180,6 +180,9 @@ public:
   f(ref_evu_reg_valid, difftest_evu_reg_valid, uint32_t, )                                                 \
   f(ref_evu_drain, difftest_evu_drain, int, uint8_t, bool, uint8_t, uint64_t, uint64_t, bool)              \
   f(ref_evu_get_csr, difftest_evu_get_csr, int, void*, size_t)                                              \
+  f(ref_evu_replay_size, difftest_evu_replay_state_size, size_t, )                                          \
+  f(ref_evu_replay_save, difftest_evu_replay_state_save, int, void*, size_t)                                 \
+  f(ref_evu_replay_restore, difftest_evu_replay_state_restore, int, const void*, size_t)                     \
   f(ref_store_commit_hash, difftest_store_commit_hash, int, uint64_t, uint64_t, uint64_t,                \
     uint64_t, uint64_t)                                                                                  \
   f(ref_init_v2, difftest_init_v2, void, unsigned)                                                          \
@@ -251,6 +254,13 @@ public:
     return ref_evu_drain(flags, exception, cause, pc, tval, valid);
   }
   int evu_get_csr(void *data, size_t bytes) { return ref_evu_get_csr(data, bytes); }
+  size_t evu_replay_size() const {
+    Assert(ref_evu_replay_size && ref_evu_replay_save && ref_evu_replay_restore,
+           "EVU replay requires matching reference snapshot exports");
+    return ref_evu_replay_size();
+  }
+  int evu_replay_save(void *data, size_t bytes) { return ref_evu_replay_save(data, bytes); }
+  int evu_replay_restore(const void *data, size_t bytes) { return ref_evu_replay_restore(data, bytes); }
 
 protected:
   REF_OPTIONAL(DeclRefFunc)
