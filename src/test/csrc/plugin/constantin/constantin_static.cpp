@@ -31,8 +31,8 @@ extern void constantinInit();
 
 extern void constantinUpdate(string name, uint64_t num) {
   if (constantinMap.find(name) == constantinMap.end()) {
-    cout << "[ERROR] constant does not exist: " << name << ", please check the input." << endl;
-    assert(0);
+    cout << "[WARNING] constant does not exist in this build: " << name << ", ignoring." << endl;
+    return;
   }
   constantinMap[name] = num;
   cout << "[INFO] constant updated: " << name << " = " << num << endl;
