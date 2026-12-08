@@ -34,7 +34,8 @@ private:
   uint64_t length, page_size;
   static constexpr uint64_t chunk_size = 64 * 1024;
   std::vector<Entry> entries;
-  std::vector<uint8_t> loaded;
+  // Two bits per page: unknown, canonical, or zero hole.
+  std::vector<uint8_t> page_state;
   std::vector<uint64_t> aliases;
   std::mutex lock;
   std::atomic<bool> stop{false};

@@ -75,7 +75,7 @@ CompressedPager::CompressedPager(const char *path, uint64_t expected_size) {
   }
   length = header.bytes;
   entries.resize(header.count);
-  loaded.resize(header.count);
+  page_state.resize((length / page_size + 3) / 4);
   read_exact(index, entries.data(), entries.size() * sizeof(Entry), sizeof(header));
   close(index);
   std::string name(path);
@@ -116,13 +116,25 @@ void *CompressedPager::map_private_branch() {
 }
 
 void CompressedPager::write(uint64_t offset, const void *data, uint64_t size) {
-  // The DUT write has already faulted in every destination chunk.
+  // The DUT write has already faulted in every destination page.
   std::lock_guard<std::mutex> guard(lock);
   memcpy(canonical + offset, data, size);
+  for (uint64_t page = offset / page_size; page < (offset + size + page_size - 1) / page_size; ++page)
+    page_state[page / 4] = (page_state[page / 4] & ~(3U << (2 * (page % 4)))) | (1U << (2 * (page % 4)));
 }
 
 void CompressedPager::serve() {
-  std::vector<uint8_t> packed(ZSTD_compressBound(chunk_size)), decoded(chunk_size);
+  struct DecodedChunk {
+    uint64_t index = UINT64_MAX;
+    uint64_t used = 0;
+    std::vector<uint8_t> data;
+  };
+  std::vector<DecodedChunk> cache(64);
+  std::vector<uint8_t> packed(ZSTD_compressBound(chunk_size));
+  ZSTD_DCtx *context = ZSTD_createDCtx();
+  if (!context)
+    fail("create compressed RAM decoder");
+  uint64_t clock = 0;
   while (!stop.load()) {
     pollfd p{fault_fd, POLLIN, 0};
     int ready = poll(&p, 1, 50);
@@ -142,7 +154,7 @@ void CompressedPager::serve() {
       exit(EXIT_FAILURE);
     }
     uint64_t address = msg.arg.pagefault.address & ~(page_size - 1);
-    std::lock_guard<std::mutex> guard(lock);
+    std::unique_lock<std::mutex> guard(lock);
     auto alias = std::find_if(aliases.begin(), aliases.end(),
                               [=](uint64_t base) { return address >= base && address - base < length; });
     if (alias == aliases.end()) {
@@ -150,24 +162,59 @@ void CompressedPager::serve() {
       exit(EXIT_FAILURE);
     }
     uint64_t offset = address - *alias;
-    uint64_t i = offset / chunk_size;
-    const auto &entry = entries[i];
-    if (entry.compressed && !loaded[i]) {
-      if (entry.compressed > packed.size() || entry.decoded != std::min(chunk_size, length - i * chunk_size)) {
-        fprintf(stderr, "Invalid compressed RAM frame size\n");
-        exit(EXIT_FAILURE);
+    uint64_t number = offset / page_size;
+    uint8_t shift = 2 * (number % 4);
+    uint8_t state = (page_state[number / 4] >> shift) & 3;
+    bool zero = state == 2;
+    if (!state) {
+      // The decoder and cache belong to this worker; do not block writes or
+      // branch registration while reading and decoding the immutable image.
+      guard.unlock();
+      uint64_t i = offset / chunk_size;
+      const auto &entry = entries[i];
+      const uint8_t *page = nullptr;
+      if (entry.compressed) {
+        auto slot =
+            std::find_if(cache.begin(), cache.end(), [=](const DecodedChunk &chunk) { return chunk.index == i; });
+        if (slot == cache.end()) {
+          slot = std::min_element(cache.begin(), cache.end(),
+                                  [](const DecodedChunk &a, const DecodedChunk &b) { return a.used < b.used; });
+          if (entry.compressed > packed.size() || entry.decoded != std::min(chunk_size, length - i * chunk_size)) {
+            fprintf(stderr, "Invalid compressed RAM frame size\n");
+            exit(EXIT_FAILURE);
+          }
+          slot->data.resize(chunk_size);
+          read_exact(data_fd, packed.data(), entry.compressed, entry.offset);
+          size_t size =
+              ZSTD_decompressDCtx(context, slot->data.data(), slot->data.size(), packed.data(), entry.compressed);
+          if (ZSTD_isError(size) || size != entry.decoded) {
+            fprintf(stderr, "Cannot decompress RAM frame %lu\n", i);
+            exit(EXIT_FAILURE);
+          }
+          slot->index = i;
+        }
+        slot->used = ++clock;
+        page = slot->data.data() + offset % chunk_size;
       }
-      read_exact(data_fd, packed.data(), entry.compressed, entry.offset);
-      size_t size = ZSTD_decompress(decoded.data(), decoded.size(), packed.data(), entry.compressed);
-      if (ZSTD_isError(size) || size != entry.decoded) {
-        fprintf(stderr, "Cannot decompress RAM frame %lu\n", i);
-        exit(EXIT_FAILURE);
+      zero = !page || std::all_of(page, page + page_size, [](uint8_t byte) { return byte == 0; });
+      guard.lock();
+      uint8_t current = (page_state[number / 4] >> shift) & 3;
+      if (current) {
+        zero = current == 2;
+      } else {
+        if (!zero)
+          memcpy(canonical + offset, page, page_size);
+        page_state[number / 4] |= (zero ? 2U : 1U) << shift;
       }
-      memcpy(canonical + i * chunk_size, decoded.data(), size);
-      loaded[i] = 1;
-    } else {
-      // Populate zero holes without overwriting earlier initialization writes.
-      (void)*static_cast<volatile uint8_t *>(canonical + offset);
+    }
+    if (zero) {
+      // Resolve a zero subpage without allocating a page in canonical shmem.
+      uffdio_zeropage zp{};
+      zp.range.start = address;
+      zp.range.len = page_size;
+      if (ioctl(fault_fd, UFFDIO_ZEROPAGE, &zp) && errno != EEXIST)
+        fail("zero compressed RAM fault");
+      continue;
     }
     uffdio_continue cont{};
     cont.range.start = address;
@@ -176,6 +223,7 @@ void CompressedPager::serve() {
     if (ioctl(fault_fd, UFFDIO_CONTINUE, &cont) && errno != EEXIST)
       fail("continue compressed RAM fault");
   }
+  ZSTD_freeDCtx(context);
 }
 
 CompressedPager::~CompressedPager() {
