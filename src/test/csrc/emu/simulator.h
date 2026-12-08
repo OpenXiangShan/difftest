@@ -85,6 +85,9 @@ public:
   virtual void set_log_end(uint64_t end) = 0;
 
   /******* optional methods for child classes *******/
+  // Flush any deferred half-cycle evaluation before host observation / snapshot / teardown.
+  virtual void flush_deferred_step() {}
+
   // To re-initialize the simulator upon a `fork()` call.
   virtual void atClone() {};
 

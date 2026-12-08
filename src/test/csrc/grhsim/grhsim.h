@@ -98,6 +98,8 @@ public:
   GrhSIMDiffTestSim();
   ~GrhSIMDiffTestSim();
 
+  void flush_deferred_step() override;
+  void atClone() override;
   void waveform_init(uint64_t cycles) override;
   void waveform_init(uint64_t cycles, const char *filename) override;
   void waveform_tick() override;

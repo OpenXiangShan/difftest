@@ -45,8 +45,17 @@ GrhSIMDiffTestSim::~GrhSIMDiffTestSim() {
   dut = nullptr;
 }
 
+void GrhSIMDiffTestSim::flush_deferred_step() {
+  dut->flush_deferred_step();
+}
+
+void GrhSIMDiffTestSim::atClone() {
+  dut->atClone();
+}
+
 void GrhSIMDiffTestSim::waveform_init(uint64_t cycles) {
   (void)cycles;
+  dut->flush_deferred_step();
 #if WOLVRIX_GRHSIM_WAVEFORM
   dut->configure_waveform(true);
 #else
@@ -58,6 +67,7 @@ void GrhSIMDiffTestSim::waveform_init(uint64_t cycles) {
 
 void GrhSIMDiffTestSim::waveform_init(uint64_t cycles, const char *filename) {
   (void)cycles;
+  dut->flush_deferred_step();
 #if WOLVRIX_GRHSIM_WAVEFORM
   if (filename != nullptr && filename[0] != '\0') {
     dut->configure_waveform(true, filename);
@@ -72,6 +82,7 @@ void GrhSIMDiffTestSim::waveform_init(uint64_t cycles, const char *filename) {
 }
 
 void GrhSIMDiffTestSim::waveform_tick() {
+  dut->flush_deferred_step();
   // GrhSIM emits waveform records at eval boundaries after waveform_init() enables it.
 }
 
@@ -88,6 +99,7 @@ void GrhSIMDiffTestSim::step() {
 }
 
 SimulatorRuntimeStats GrhSIMDiffTestSim::runtime_stats() const {
+  dut->flush_deferred_step();
   SimulatorRuntimeStats stats{
       .modelStepCount = model_step_count_,
       .modelStepTimeUs = model_step_time_us_,

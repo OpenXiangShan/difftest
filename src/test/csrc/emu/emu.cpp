@@ -309,6 +309,9 @@ Emulator::~Emulator() {
     delete lightsss;
   }
 
+  // Settle any deferred negedge half-step before stats, snapshots, or walltime stop.
+  dut_ptr->flush_deferred_step();
+
   // warning: this function may still simulate the circuit
   // simulator resources must be released after this function
   display_stats();
