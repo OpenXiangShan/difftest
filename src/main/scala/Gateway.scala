@@ -169,6 +169,7 @@ object Gateway {
   private var config = GatewayConfig()
 
   def isFPGA: Boolean = config.isFPGA
+  def isGSIM: Boolean = config.isGSIM
   def hostAxisBytes: Int = config.hostAxisBytes
   def hostAxisWidth: Int = hostAxisBytes * 8
 
