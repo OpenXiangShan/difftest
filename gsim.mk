@@ -39,7 +39,6 @@ $(GSIM_GEN_CSRC_DIR)/$(SIM_TOP)0.cpp: $(RTL_DIR)/$(SIM_TOP).fir
 	@printf '\n[gsim] Generating C++ files...\n' >> $(TIMELOG)
 	@date -R | tee -a $(TIMELOG)
 	$(TIME_CMD) $(GSIM_BIN) $(GSIM_FLAGS) --dir $(@D) $<
-	@find $(@D) -maxdepth 1 -name '$(SIM_TOP)[0-9]*.cpp' ! -newer $< -delete
 
 gsim-gen-cpp: $(GSIM_GEN_CSRC_DIR)/$(SIM_TOP)0.cpp
 
