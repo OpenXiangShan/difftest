@@ -222,10 +222,13 @@ ifneq ($(filter-out 0 1,$(MEMORY_BACKEND_COUNT)),)
 $(error WITH_DRAMSIM3, WITH_MCSIM and WITH_EXTERNAL_MEMORY_BACKEND are mutually exclusive)
 endif
 
-ifneq ($(EXTERNAL_MEMORY_BACKEND_MK),)
-ifeq ($(wildcard $(EXTERNAL_MEMORY_BACKEND_MK)),)
-$(error EXTERNAL_MEMORY_BACKEND_MK does not exist: $(EXTERNAL_MEMORY_BACKEND_MK))
+# External memory backends must set both WITH_EXTERNAL_MEMORY_BACKEND=1 and
+# EXTERNAL_MEMORY_BACKEND_MK=<path>; passing only the .mk path is ignored.
+ifeq ($(WITH_EXTERNAL_MEMORY_BACKEND),1)
+ifeq ($(strip $(EXTERNAL_MEMORY_BACKEND_MK)),)
+$(error EXTERNAL_MEMORY_BACKEND_MK is not set)
 endif
+SIM_CXXFLAGS += -DWITH_EXTERNAL_MEMORY_BACKEND
 include $(EXTERNAL_MEMORY_BACKEND_MK)
 endif
 

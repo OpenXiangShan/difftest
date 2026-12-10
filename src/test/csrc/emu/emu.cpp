@@ -155,7 +155,8 @@ Emulator::Emulator(int argc, const char *argv[])
 
 #ifdef WITH_EXTERNAL_MEMORY_BACKEND
   if (!external_memory_backend_bind(PMEM_BASE)) {
-    printf("Warning: failed to bind external memory backend to difftest RAM\n");
+    fprintf(stderr, "Error: failed to bind external memory backend to difftest RAM\n");
+    exit(1);
   }
 #endif
 

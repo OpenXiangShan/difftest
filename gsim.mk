@@ -55,7 +55,7 @@ GSIM_LDFLAGS =  $(SIM_LDFLAGS) -ldl $(PGO_LDFLAGS)
 define GSIM_CXX_TEMPLATE =
 $(1): $(2) $(THIS_MAKEFILE) $(5)
 	@mkdir -p $$(@D) && echo + CXX $$<
-	@$(GSIM_CXX) $$< $(3) -c -o $$@
+	@$(GSIM_CXX) $$< $(3) -MMD -MP -c -o $$@
 $(4) += $(1)
 endef
 
@@ -76,10 +76,12 @@ $(foreach x, $(shell find $(GSIM_GEN_CSRC_DIR) -name "*.cpp" 2> /dev/null), $(ev
 
 $(eval $(call GSIM_LD_TEMPLATE, $(GSIM_EMU_TARGET), $(GSIM_EMU_OBJS), $(GSIM_LDFLAGS)))
 
+-include $(GSIM_EMU_OBJS:.o=.d)
+
 gsim-build-emu: $(GSIM_EMU_TARGET)
 
 gsim-clean-obj:
-	-@rm -f $(GSIM_EMU_OBJS) $(GSIM_EMU_TARGET)
+	-@rm -f $(GSIM_EMU_OBJS) $(GSIM_EMU_OBJS:.o=.d) $(GSIM_EMU_TARGET)
 
 # Profile Guided Optimization
 gsim-gen-emu:
