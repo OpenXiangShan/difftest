@@ -17,6 +17,7 @@
 #include "checkers.h"
 #include "dut.h"
 #include "looppoint.h"
+#include "qemu-control.h"
 #include "flash.h"
 #include "ram.h"
 
@@ -109,6 +110,45 @@ int InstrCommitChecker::check(const DifftestInstrCommit &probe) {
   uint64_t commit_pc = probe.pc;
 #endif
   uint64_t commit_instr = probe.instr;
+  // This protocol is software instrumentation, not a guest ISA side effect.
+  // Inspect a0 before advancing REF; end-of-group DUT registers can be too late.
+  if (qemu_control::enabled() && (commit_instr == 0x0000006b || commit_instr == 0x0005006b)) {
+    proxy->sync();
+    uint64_t argument=proxy->state.xrf.value[10];
+    if (proxy->state.pc != commit_pc || probe.nFused || probe.isRVC ||
+        probe.rfwen || probe.fpwen || probe.vecwen) {
+      std::fprintf(stderr,"QEMU_CONTROL_ERROR: unsupported commit at pc=0x%llx\n",(unsigned long long)commit_pc);
+      state->raise_trap(STATE_BADTRAP);
+      return STATE_TRAP;
+    }
+    auto kind=qemu_control::classify(true, static_cast<uint32_t>(commit_instr), argument);
+    if (kind==qemu_control::Kind::Invalid || kind==qemu_control::Kind::Exit) {
+      std::fprintf(stderr,"QEMU_CONTROL_%s hart=%u pc=0x%llx argument=0x%llx\n",
+        kind==qemu_control::Kind::Exit ? "EXIT" : "UNKNOWN", state->coreid,
+        (unsigned long long)commit_pc,(unsigned long long)argument);
+      // Preserve the actual checked exit location after deferred HW events.
+      const_cast<DiffTestState &>(dut).trap.pc=commit_pc;
+      state->raise_trap(kind==qemu_control::Kind::Exit ? STATE_GOODTRAP : STATE_BADTRAP);
+      return STATE_TRAP;
+    }
+    try {qemu_control::record(state->coreid,commit_pc,state->cycle_count,argument);}
+    catch (const std::exception &error) {
+      std::fprintf(stderr,"QEMU_CONTROL_ERROR: %s\n",error.what());
+      state->raise_trap(STATE_BADTRAP);
+      return STATE_TRAP;
+    }
+    // Keep timer state unchanged in both DUT and REF. Do not execute NEMU's
+    // native trap hook: it can mask timers or terminate its reference context.
+    proxy->skip_one(false,false,false,false,0,0);
+    proxy->sync();
+    if (proxy->state.pc != commit_pc+4) {
+      state->raise_trap(STATE_BADTRAP);
+      return STATE_TRAP;
+    }
+    if (looppoint::enabled()) looppoint::observe(state->coreid,commit_pc,commit_pc+4,state->cycle_count,
+      static_cast<int>(proxy->state.csr.privilegeMode));
+    return STATE_OK;
+  }
   uint64_t commit_data = get_commit_data(&dut, index);
   state->record_inst(commit_pc, commit_instr, (probe.rfwen | probe.fpwen | probe.vecwen), probe.wdest, commit_data,
                      probe.skip != 0, probe.special & 0x1, probe.lqIdx, probe.sqIdx, probe.robIdx, probe.isLoad,

@@ -19,6 +19,7 @@
 #include "difftrace.h"
 #include "dut.h"
 #include "looppoint.h"
+#include "qemu-control.h"
 #include "flash.h"
 #include "goldenmem.h"
 #include "ram.h"
@@ -71,6 +72,10 @@ static void difftest_register_exit_handlers() {
 }
 
 int difftest_init(bool enabled, size_t ramsize) {
+  if (qemu_control::enabled() && !enabled) {
+    std::fprintf(stderr,"QEMU_CONTROL_CONFIG_ERROR: reference checking is required\n");
+    std::exit(2);
+  }
   looppoint::initialize(enabled);
 #if defined(CONFIG_DIFFTEST_SQUASH) || defined(CONFIG_DIFFTEST_REPLAY)
   if (looppoint::enabled()) looppoint::fail("squash/replay streams require observer rollback and are unsupported");
@@ -104,6 +109,14 @@ int difftest_init(bool enabled, size_t ramsize) {
 
 int difftest_state() {
   for (int i = 0; i < NUM_CORES; i++) {
+    auto *event=difftest[i]->get_trap_event();
+    if (qemu_control::enabled()) {
+      // Hardware TrapEvent precedes the corresponding checked commit by 3
+      // cycles in the frozen model. Defer, then match PC and precise a0.
+      int result=qemu_control::process_trap(i,event->hasTrap,event->pc,event->cycleCnt,event->code);
+      if (result<0) return STATE_BADTRAP;
+      event->hasTrap=0;
+    }
     if (difftest[i]->get_trap_valid()) {
       return difftest[i]->get_trap_code();
     }
