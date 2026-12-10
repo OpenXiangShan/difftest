@@ -252,7 +252,6 @@ prepare_fp32_chunk_cpu(cute_mma_model::FloatFormat format, const uint8_t *src1, 
 
   const int groups_per_half = kMmaReduceWidthBytes / 8;
   const int group_count = uses_second_product_half(format) ? groups_per_half * 2 : groups_per_half;
-  // Four aligned magnitudes sum to at most 4 * 2047 * 2047 * 8, which fits in 28 signed bits.
   for (int group = 0; group < group_count; ++group) {
     int64_t group_sum = 0;
     for (int offset = 0; offset < 4; ++offset) {
@@ -271,13 +270,12 @@ static void reduce_fp32_chunks_cpu(const FpPartialBatch &partial, FpChunkBatch &
   const int groups_per_half = kMmaReduceWidthBytes / 8;
   int64_t first_halves[kFpOutputBatch] = {};
   int64_t second_halves[kFpOutputBatch] = {};
-  // Parallelize independent outputs, keeping each half's group order and wrap32.
+  // Parallelize independent outputs, keeping each half's group order.
   for (int group = 0; group < groups_per_half; ++group) {
     for (int output = 0; output < kFpOutputBatch; ++output) {
       first_halves[output] += partial.group_sums[group][output];
       if (use_second_half) {
-        second_halves[output] =
-            fixed_add(second_halves[output], partial.group_sums[groups_per_half + group][output], 32);
+        second_halves[output] += partial.group_sums[groups_per_half + group][output];
       }
     }
   }
@@ -287,11 +285,8 @@ static void reduce_fp32_chunks_cpu(const FpPartialBatch &partial, FpChunkBatch &
     const int64_t magnitude = shift_right(c, shift);
     const int64_t sum =
         first_halves[output] + second_halves[output] + (partial.c_signs[output] ? -magnitude : magnitude);
-    // The guarded reduction can exceed int32. Preserve its leading bits and
-    // adjust the exponent before reusing the FP32 normalizer below.
-    const bool rescale = guard_bits && (sum > INT32_MAX || sum < INT32_MIN);
-    batch.reduce_bits[output] = static_cast<uint32_t>(rescale ? sum / 2 : sum);
-    batch.max_exponent_tokens[output] = partial.max_exponent_tokens[output] - guard_bits + rescale;
+    batch.max_exponent_tokens[output] = partial.max_exponent_tokens[output];
+    batch.reduce_bits[output] = rescale_fp32_sum(sum, batch.max_exponent_tokens[output]);
     batch.exception_masks[output] = partial.exception_masks[output];
   }
 }
@@ -398,10 +393,7 @@ template <cute_mma_model::FloatFormat Format> static bool verify_fp_mma(MmaVerif
         // Inactive outputs stay zero and never load or decode a source row.
         FpPartialBatch partial = {};
         FpChunkBatch batch;
-        // FPEv3 carries two bits below the FP32 significand through the
-        // high-precision product and accumulator alignment stages.
-        constexpr unsigned guard_bits =
-            Format == cute_mma_model::FloatFormat::Fp16 || Format == cute_mma_model::FloatFormat::Tf32 ? 2 : 0;
+        constexpr unsigned guard_bits = cute_mma_model::kFp32GuardBits;
         initialize_fp32_chunks_cpu(acc_bits, partial);
         for (int output = 0; output < outputs; ++output) {
           const uint8_t *src2_row = buffer->src2 + static_cast<size_t>(j_base + output) * src_row_bytes;
