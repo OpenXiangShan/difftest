@@ -22,6 +22,9 @@
 
 namespace cute_mma_model {
 
+// FPEv3 retains two low bits below the FP32 significand during alignment.
+static constexpr int kFp32GuardBits = 2;
+
 enum class FloatFormat : uint8_t {
   Fp8E5M2,
   Fp8E4M3,
@@ -214,14 +217,25 @@ CUTE_MMA_HOST_DEVICE static inline uint64_t shift_right(uint64_t value, int amou
 
 CUTE_MMA_HOST_DEVICE static inline int64_t align_product(const ProductTerm &term, int max_exponent_token) {
   const int shift = max_exponent_token - term.exponent_token;
-  const uint64_t magnitude = shift_right(static_cast<uint64_t>(term.significand) << 3, shift);
+  const uint64_t magnitude = shift_right(static_cast<uint64_t>(term.significand) << (3 + kFp32GuardBits), shift);
   return term.sign ? -static_cast<int64_t>(magnitude) : static_cast<int64_t>(magnitude);
 }
 
 CUTE_MMA_HOST_DEVICE static inline int64_t align_c(const RawFloat &c, int max_exponent_token) {
   const int shift = max_exponent_token - (c.exponent + 511);
-  const uint64_t magnitude = shift_right(c.significand, shift);
+  const uint64_t magnitude = shift_right(static_cast<uint64_t>(c.significand) << kFp32GuardBits, shift);
   return c.sign ? -static_cast<int64_t>(magnitude) : static_cast<int64_t>(magnitude);
+}
+
+// Rebase the guarded sum for the 32-bit normalizer. Scaling an oversized
+// sum drops only bits below the final FP32 significand.
+CUTE_MMA_HOST_DEVICE static inline uint32_t rescale_fp32_sum(int64_t sum, int &exponent_token) {
+  exponent_token -= kFp32GuardBits;
+  while (sum > INT32_MAX || sum < INT32_MIN) {
+    sum /= 2;
+    ++exponent_token;
+  }
+  return static_cast<uint32_t>(sum);
 }
 
 CUTE_MMA_HOST_DEVICE static inline int leading_zeros_32(uint32_t value) {
@@ -312,23 +326,22 @@ CUTE_MMA_HOST_DEVICE static inline uint32_t reduce_fp32_chunk(FloatFormat format
         aligned = align_product(multiply(a, b), max_exponent_token);
       }
 #if defined(__CUDA_ARCH__)
-      // Four aligned magnitudes sum to at most 4 * 2047 * 2047 * 8, which fits in 28 signed bits.
       group_sum += aligned;
 #else
-      group_sum = fixed_add(group_sum, aligned, 28);
+      group_sum = fixed_add(group_sum, aligned, 28 + kFp32GuardBits);
 #endif
     }
 
     if (group < groups_per_half) {
-      first_half = fixed_add(first_half, group_sum, 32);
+      first_half += group_sum;
     } else {
-      second_half = fixed_add(second_half, group_sum, 32);
+      second_half += group_sum;
     }
   }
 
-  first_half = fixed_add(first_half, align_c(c, max_exponent_token), 32);
-  const int64_t reduce_result = uses_second_product_half(format) ? fixed_add(first_half, second_half, 32) : first_half;
-  const uint32_t reduce_bits = static_cast<uint32_t>(reduce_result);
+  first_half += align_c(c, max_exponent_token);
+  const int64_t sum = uses_second_product_half(format) ? first_half + second_half : first_half;
+  const uint32_t reduce_bits = rescale_fp32_sum(sum, max_exponent_token);
 
   if (exceptions.has_nan || (exceptions.has_pos_inf && exceptions.has_neg_inf)) {
     return 0x7fc00000u;
