@@ -27,6 +27,7 @@
 #include <sys/resource.h>
 #ifndef CONFIG_NO_DIFFTEST
 #include "difftest.h"
+#include "looppoint.h"
 #include "goldenmem.h"
 #include "refproxy.h"
 #endif // CONFIG_NO_DIFFTEST
@@ -218,6 +219,9 @@ Emulator::Emulator(int argc, const char *argv[])
 
 Emulator::~Emulator() {
   // Simulation ends here, do clean up & display jobs
+#ifndef CONFIG_NO_DIFFTEST
+  looppoint::finalize_run(trapCode);
+#endif
 
 #if VM_COVERAGE == 1
   // we dump coverage into files at the end
@@ -416,6 +420,9 @@ int Emulator::tick() {
 #endif // CONFIG_NO_DIFFTEST
 
   if (exceed_cycle_limit) {
+#ifndef CONFIG_NO_DIFFTEST
+    if (looppoint::enabled()) Info("LOOPPOINT_LIMIT_STATE %s\n", looppoint::status().c_str());
+#endif // CONFIG_NO_DIFFTEST
     trapCode = STATE_LIMIT_EXCEEDED;
 #ifdef FUZZER_LIB
     stats.exit_code = SimExitCode::exceed_limit;
@@ -428,6 +435,7 @@ int Emulator::tick() {
   for (int i = 0; i < NUM_CORES; i++) {
     auto trap = difftest[i]->get_trap_event();
     if (trap->instrCnt >= core_max_instr[i]) {
+      if (looppoint::enabled()) Info("LOOPPOINT_LIMIT_STATE %s\n", looppoint::status().c_str());
       trapCode = STATE_LIMIT_EXCEEDED;
 #ifdef FUZZER_LIB
       stats.exit_code = SimExitCode::exceed_limit;
@@ -462,15 +470,22 @@ int Emulator::tick() {
     return trapCode;
   }
 #ifndef CONFIG_NO_DIFFTEST
+  if (looppoint::consume_measurement_start()) {
+    // The S marker's complete retirement group has already passed difftest.
+    // Drive hardware counter reset on the following simulation cycle.
+    dut_ptr->set_perf_clean(1);
+    dut_ptr->set_perf_dump(1);
+    looppoint::counter_reset_applied(difftest[0]->get_trap_event()->cycleCnt);
+  }
   for (int i = 0; i < NUM_CORES; i++) {
     auto trap = difftest[i]->get_trap_event();
-    if (trap->instrCnt >= args.warmup_instr) {
+    if (!looppoint::marker_controls_stats() && trap->instrCnt >= args.warmup_instr) {
       Info("Warmup finished. The performance counters will be dumped and then reset.\n");
       dut_ptr->set_perf_clean(1);
       dut_ptr->set_perf_dump(1);
       args.warmup_instr = -1;
     }
-    if (trap->cycleCnt % args.stat_cycles == args.stat_cycles - 1) {
+    if (!looppoint::marker_controls_stats() && trap->cycleCnt % args.stat_cycles == args.stat_cycles - 1) {
       dut_ptr->set_perf_clean(1);
       dut_ptr->set_perf_dump(1);
     }

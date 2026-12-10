@@ -18,6 +18,7 @@
 #include "common.h"
 #include "difftrace.h"
 #include "dut.h"
+#include "looppoint.h"
 #include "flash.h"
 #include "goldenmem.h"
 #include "ram.h"
@@ -70,6 +71,10 @@ static void difftest_register_exit_handlers() {
 }
 
 int difftest_init(bool enabled, size_t ramsize) {
+  looppoint::initialize(enabled);
+#if defined(CONFIG_DIFFTEST_SQUASH) || defined(CONFIG_DIFFTEST_REPLAY)
+  if (looppoint::enabled()) looppoint::fail("squash/replay streams require observer rollback and are unsupported");
+#endif
 #ifdef CONFIG_DIFFTEST_PERFCNT
   difftest_perfcnt_init();
 #endif // CONFIG_DIFFTEST_PERFCNT
@@ -130,6 +135,9 @@ int difftest_nstep(int step, bool enable_diff) {
     int status = difftest_state();
     if (status != STATE_RUNNING)
       return status;
+    // Publish only after every core passed this complete retirement group.
+    int region = looppoint::finish_cycle();
+    if (region) return region > 0 ? STATE_SIM_EXIT : STATE_ABORT;
   }
   return STATE_RUNNING;
 }

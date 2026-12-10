@@ -16,6 +16,7 @@
 
 #include "checkers.h"
 #include "dut.h"
+#include "looppoint.h"
 #include "flash.h"
 #include "ram.h"
 
@@ -100,6 +101,9 @@ int InstrCommitChecker::check(const DifftestInstrCommit &probe) {
 
   // store the writeback info to debug array
 #ifdef BASIC_DIFFTEST_ONLY
+  // Basic builds omit the DUT PC. Refresh before every observed commit slot;
+  // ref_exec/skip_one do not keep the cached reference state current.
+  if (looppoint::enabled()) proxy->sync();
   uint64_t commit_pc = proxy->state.pc;
 #else
   uint64_t commit_pc = probe.pc;
@@ -153,15 +157,45 @@ int InstrCommitChecker::check(const DifftestInstrCommit &probe) {
   // to skip the checking of an instruction, just copy the reg state to reference design
   if (probe.skip || (DEBUG_MODE_SKIP(probe.valid, probe.pc, probe.inst))) {
     // We use the physical register file to get wdata
+    int lp_privilege=-1;
+    if(looppoint::needs_effective_privilege(commit_pc)){
+      proxy->sync();lp_privilege=static_cast<int>(proxy->state.csr.privilegeMode);
+    }
     proxy->skip_one(probe.isRVC, (probe.rfwen && probe.wdest != 0), probe.fpwen, probe.vecwen, probe.wdest,
                     commit_data);
+    if (looppoint::enabled()) {
+      if (probe.nFused) looppoint::fail("skipped fused commits cannot be expanded reliably");
+      if (looppoint::needs_next_pc(commit_pc)) looppoint::fail("endpoint instruction was skipped by difftest");
+      looppoint::observe(state->coreid, commit_pc, 0, state->cycle_count, lp_privilege);
+    }
     return STATE_OK;
   }
 
   // Default: single step exec
   // when there's a fused instruction, let proxy execute more instructions.
   for (int j = 0; j < probe.nFused + 1; j++) {
+    uint64_t lp_pc = commit_pc;
+    int lp_privilege=-1;
+    if (looppoint::enabled() && probe.nFused) {
+      // Hardware fusion omits intermediate PCs. Read the exact reference PC
+      // for each of the instructions already stepped by the existing checker.
+      proxy->sync();
+      lp_pc = proxy->state.pc;
+      if (j == 0 && lp_pc != commit_pc) looppoint::fail("fused batch first PC differs from DUT");
+    }
+    if(looppoint::needs_effective_privilege(lp_pc)){
+      // Read privilege before stepping: an ecall/xret may change it.
+      proxy->sync();lp_privilege=static_cast<int>(proxy->state.csr.privilegeMode);
+    }
     proxy->ref_exec(1);
+    if (looppoint::enabled()) {
+      uint64_t next_pc = 0;
+      if (looppoint::needs_next_pc(lp_pc)) {
+        proxy->sync();
+        next_pc = proxy->state.pc;
+      }
+      looppoint::observe(state->coreid, lp_pc, next_pc, state->cycle_count, lp_privilege);
+    }
 #ifdef CONFIG_DIFFTEST_SQUASH
     state->commit_stamp = (state->commit_stamp + 1) % CONFIG_DIFFTEST_SQUASH_STAMPSIZE;
     for (auto checker: op_checkers) { // checker squashed ld/st after each instr
