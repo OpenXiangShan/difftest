@@ -176,6 +176,10 @@ class TriggerCSRState extends DifftestBaseBundle {
   val tinfo = UInt(64.W)
 }
 
+class SSPCSRState extends DifftestBaseBundle {
+  val ssp = UInt(64.W)
+}
+
 class ArchRenameTable(numRegs: Int, numPhyRegs: Int) extends DifftestBaseBundle {
   val value = Vec(numRegs, UInt(log2Ceil(numPhyRegs).W))
 }

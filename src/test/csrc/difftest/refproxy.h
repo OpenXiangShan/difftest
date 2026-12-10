@@ -90,6 +90,10 @@ static const char *regs_name_triggercsr[] = {
   "tselect", "tdata1", "tinfo"
 };
 
+static const char *regs_name_sspcsr[] = {
+  "ssp"
+};
+
 /* clang-format on */
 
 enum {
@@ -256,6 +260,9 @@ typedef struct __attribute__((packed)) {
 #ifdef CONFIG_DIFFTEST_TRIGGERCSRSTATE
   DifftestTriggerCSRState triggercsr;
 #endif // CONFIG_DIFFTEST_TRIGGERCSRSTATE
+#ifdef CONFIG_DIFFTEST_SSPCSRSTATE
+  DifftestSSPCSRState sspcsr;
+#endif // CONFIG_DIFFTEST_SSPCSRSTATE
 } ref_state_t;
 
 class RefProxy : public AbstractRefProxy {
