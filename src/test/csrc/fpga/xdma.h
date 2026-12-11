@@ -134,6 +134,12 @@ public:
 
   void fpga_io(uint64_t address, uint32_t value) override {
     device_write(false, nullptr, address, value);
+    // Ordering readback on H2C abort/reset writes ensures XDMAConfigBar
+    // completes bWaitAbort (H2CAXIs2Mem abortAck) before any subsequent H2C
+    // DMA can reach the AXIS sink in both native XDMA and FPGA_SIM.
+    if ((address == HOST_IO_CFG_RESET && (value & 1u)) || (address == HOST_IO_MEM_H2C && ((value & 1u) == 0u))) {
+      (void)device_read(false, address);
+    }
   }
 
   void fpga_io(uint64_t address, bool enable) {

@@ -146,9 +146,10 @@ class SimTop[T <: RawModule with HasDiffTestInterfaces](cpuGen: => T, modPrefix:
     gateway.fpgaIO.foreach { fpgaIO =>
       val ref_reset = IO(Input(Bool()))
       val cfgResetReq = WireInit(false.B)
+      val memBusy = WireInit(false.B)
       val cfgReset = withClockAndReset(ref_clock.get, ref_reset) {
         val cnt = RegInit(0.U(4.W))
-        when(cfgResetReq && cnt === 0.U) {
+        when(cfgResetReq && !memBusy && cnt === 0.U) {
           cnt := 10.U
         }.elsewhen(cnt =/= 0.U) {
           cnt := cnt - 1.U
@@ -186,11 +187,13 @@ class SimTop[T <: RawModule with HasDiffTestInterfaces](cpuGen: => T, modPrefix:
         gateway.fpgaIlaSize.foreach(_ := Mux(ctrl.diffEnable, cfg.io.ilaSize, 0.U))
 
         cfg.io.memCtrl.memStatus := 0.U
+        cfg.io.memCtrl.h2cAbortBusy := false.B
         from_host_axis.viewAs[AXI4Stream].ready := false.B
         cpu.difftestMemIO.foreach { case DifftestMemIO(cpuRecord, memRecord) =>
           val cpuAxi = Wire(AXI4Bundle.typeOf(cpuRecord))
           AXI4Bundle.connectRecord(cpuAxi, cpuRecord)
           val memCtrl = Module(new DifftestMemCtrl(cpuAxi.cloneType, Gateway.hostAxisWidth, baseAddr = 0x80000000L))
+          memBusy := memCtrl.io.memBusy
           memCtrl.io.ctrl <> cfg.io.memCtrl
           memCtrl.io.cpu_clock := clock
           memCtrl.io.pcie_clock := pcie_clock
