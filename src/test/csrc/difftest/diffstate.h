@@ -25,7 +25,7 @@
 #include <cstdint>
 #include <deque>
 #include <queue>
-#include <unordered_set>
+#include <unordered_map>
 
 class CommitTrace {
 public:
@@ -174,7 +174,9 @@ public:
 #endif // CONFIG_DIFFTEST_STOREHASHEVENT
 
 #ifdef CONFIG_DIFFTEST_CMOINVALEVENT
-  std::unordered_set<uint64_t> cmo_inval_event_set;
+  // Lines whose CBO.INVAL has not been reconciled by refills yet, mapped to
+  // the 8-word refill mask already seen.
+  std::unordered_map<uint64_t, uint8_t> cmo_inval_lines;
 #endif
 
 #ifdef CONFIG_DIFFTEST_SQUASH
