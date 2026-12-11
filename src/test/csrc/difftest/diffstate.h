@@ -288,6 +288,9 @@ private:
 
   static void copy_matrix_sw_rob(std::deque<AmeInstRobEntry> &dst, const std::deque<AmeInstRobEntry> &src);
 #endif // CONFIG_DIFFTEST_AMUCTRLEVENT
+#ifdef CONFIG_DIFFTEST_CMOINVALEVENT
+  std::unordered_map<uint64_t, uint8_t> replay_cmo_inval_lines;
+#endif // CONFIG_DIFFTEST_CMOINVALEVENT
 #ifdef CONFIG_DIFFTEST_MSYNCEVENT
   std::queue<DifftestMsyncEvent> replay_msync_event_queue;
 #endif // CONFIG_DIFFTEST_MSYNCEVENT
