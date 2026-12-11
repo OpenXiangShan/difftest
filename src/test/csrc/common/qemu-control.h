@@ -57,6 +57,6 @@ public:
 };
 bool enabled();
 void record(unsigned hart, uint64_t pc, uint64_t cycle, uint64_t argument);
-int process_trap(unsigned hart,bool valid,uint64_t pc,uint64_t cycle,uint64_t code);
+int process_trap(unsigned hart,bool valid,uint64_t pc,uint64_t cycle,uint64_t code,bool checked=true);
 }
 #endif

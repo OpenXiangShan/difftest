@@ -87,6 +87,7 @@ private:
   std::string error_;
 };
 void initialize(bool diff_enabled);
+void observe_dut(unsigned hart,uint64_t pc,uint32_t instruction,unsigned size,unsigned fused,uint64_t cycle);
 bool enabled();
 bool marker_controls_stats();
 bool needs_next_pc(uint64_t pc);

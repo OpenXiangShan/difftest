@@ -9,6 +9,7 @@
 #include <unistd.h>
 #include <cmath>
 #include <cstring>
+#include <unordered_map>
 namespace looppoint {
 Tracker::Tracker(const Config &c):config(c),start_count_(c.start.baseline),end_count_(c.end.baseline){
   if(c.version!=2 && c.version!=3){fail("unsupported metrics version");return;}
@@ -149,6 +150,39 @@ void Tracker::finish_group(){
   group_open_=false;
 }
 static std::unique_ptr<Tracker> tracker;
+static bool differential_checking=true;
+struct LayoutInstruction {unsigned size; uint32_t instruction;};
+static std::unordered_map<uint64_t,LayoutInstruction> instruction_layout;
+static bool changes_control(uint32_t instruction,unsigned size){
+ if(size==4){
+   unsigned opcode=instruction&0x7f;
+   return opcode==0x63 || opcode==0x67 || opcode==0x6f || opcode==0x6b ||
+     (opcode==0x73 && ((instruction>>12)&7)==0);
+ }
+ unsigned quadrant=instruction&3,funct3=(instruction>>13)&7;
+ return (quadrant==1 && (funct3==5 || funct3==6 || funct3==7)) ||
+   (quadrant==2 && funct3==4 && ((instruction>>2)&31)==0);
+}
+static void load_instruction_layout(const std::string &path){
+ std::ifstream input(path);
+ if(!input)throw std::runtime_error("cannot open no-diff instruction layout");
+ std::string pc_text,size_text,instruction_text;
+ uint64_t previous=0;
+ while(input>>pc_text){
+   if(!(input>>size_text>>instruction_text))throw std::runtime_error("incomplete instruction layout");
+   size_t used=0;
+   uint64_t pc=std::stoull(pc_text,&used,0);
+   if(used!=pc_text.size() || pc<=previous)throw std::runtime_error("instruction layout PC order");
+   unsigned size=std::stoul(size_text,&used,0);
+   if(used!=size_text.size() || (size!=2 && size!=4))throw std::runtime_error("invalid instruction size");
+   uint64_t bits=std::stoull(instruction_text,&used,0);
+   if(used!=instruction_text.size() || bits>UINT32_MAX || (size==2 && bits>UINT16_MAX) ||
+      ((bits&3)==3)!=(size==4))throw std::runtime_error("invalid instruction encoding");
+   instruction_layout.emplace(pc,LayoutInstruction{size,static_cast<uint32_t>(bits)});
+   previous=pc;
+ }
+ if(instruction_layout.empty())throw std::runtime_error("empty instruction layout");
+}
 static bool emitted=false;
 static uint64_t reset_cycle=0;
 static FILE *warning_events=nullptr;
@@ -159,6 +193,7 @@ static void publish_warnings();
 static void write_diagnostic_summary(bool finished,int termination_code);
 std::string status(){return tracker?tracker->diagnostic():"disabled";}
 void initialize(bool diff_enabled){
+ differential_checking=diff_enabled;instruction_layout.clear();
  const char *path=std::getenv("LP_REGION_CONFIG");if(!path||!*path)return;
  try{
   std::ifstream in(path);if(!in)throw std::runtime_error("cannot open config");
@@ -199,10 +234,55 @@ void initialize(bool diff_enabled){
    warning_events=std::fopen((c.diagnostic_output+".events.jsonl").c_str(),"wx");
    if(!warning_events)std::fprintf(stderr,"LOOPPOINT_DIAGNOSTIC_IO_WARNING: cannot create warning events; continuing\n");
  }
-  if(!diff_enabled)tracker->fail("tracking requires difftest");
+  if(!diff_enabled){
+    if(c.version!=3)tracker->fail("no-diff tracking requires version 3");
+    if(c.start.taken||c.end.taken)tracker->fail("no-diff tracking supports plain PC/count markers only");
+#ifdef BASIC_DIFFTEST_ONLY
+#ifndef FULL_BASIC_DIFF
+    tracker->fail("no-diff PC tracking needs FULL_BASIC_DIFF=1; this build omits DUT commit PCs");
+#endif
+#endif
+    if(!values.count("instruction_layout"))tracker->fail("no-diff tracking requires pinned instruction layout");
+    else load_instruction_layout(values.at("instruction_layout"));
+    std::printf("LOOPPOINT_OBSERVER source=DUT differential_checking=false privilege_diagnostics=unknown\n");
+  }
   if(access(c.output.c_str(),F_OK)==0)tracker->fail("receipt already exists; choose fresh run directory");
   std::printf("LOOPPOINT_WSE region=%llu S=0x%llx/%llu baseline=%llu E=0x%llx/%llu baseline=%llu warmup_regions=%llu\n",(unsigned long long)c.region,(unsigned long long)c.start.pc,(unsigned long long)c.start.count,(unsigned long long)c.start.baseline,(unsigned long long)c.end.pc,(unsigned long long)c.end.count,(unsigned long long)c.end.baseline,(unsigned long long)c.warmup_regions);
  }catch(const std::exception &e){std::fprintf(stderr,"LOOPPOINT_CONFIG_ERROR: %s\n",e.what());std::exit(2);}
+}
+void observe_dut(unsigned hart,uint64_t pc,uint32_t instruction,unsigned size,unsigned fused,uint64_t cycle){
+ if(!tracker || tracker->failed())return;
+ if(differential_checking){tracker->fail("DUT-only observer invoked with differential checking enabled");return;}
+ if(!pc || (pc&1) || (size!=2 && size!=4) || fused>255){tracker->fail("invalid DUT commit metadata");return;}
+ const auto &c=tracker->config;
+ if(pc<c.app_begin || pc>=c.app_end){
+   // ROB compression cannot hide a control transfer before its final instruction.
+   // Outside the pinned user ELF, count architectural work but never invent PCs.
+   for(unsigned i=0;i<=fused;i++)tracker->retire(hart,pc,0,cycle,-1);
+   return;
+ }
+ std::array<uint64_t,256> pcs;
+ uint64_t current=pc;
+ for(unsigned i=0;i<=fused;i++){
+   auto entry=instruction_layout.find(current);
+   if(entry==instruction_layout.end() || current<c.app_begin || current>=c.app_end){
+     tracker->fail("DUT application commit missing from instruction layout");return;
+   }
+   const auto &decoded=entry->second;
+   // ROB enqueue retains first-instruction isRVC; only the separate IQ
+   // dispatch path substitutes lastIsRVC. RVC opcode bits have already
+   // been expanded by the frontend, so compare raw bits only for 32-bit.
+   if(i==0 && (decoded.size!=size || (size==4 && decoded.instruction!=instruction))){
+     tracker->fail("DUT instruction disagrees with pinned ELF layout");return;
+   }
+   if(i<fused && changes_control(decoded.instruction,decoded.size)){
+     tracker->fail("cannot reconstruct fused commit across a control transfer");return;
+   }
+   pcs[i]=current;current+=decoded.size;
+ }
+ // CSRState is not aligned to each pre-instruction privilege in this interface.
+ // Keep effective-work diagnostics explicitly unknown instead of guessing U mode.
+ for(unsigned i=0;i<=fused;i++)tracker->retire(hart,pcs[i],0,cycle,-1);
 }
 bool enabled(){return !!tracker;}
 bool marker_controls_stats(){return tracker && tracker->config.version==3;}
@@ -305,14 +385,14 @@ int finish_cycle(){
  if(!tracker->pending())return 0;
  if(emitted)return 1;
  const auto&t=*tracker;const auto&c=t.config;std::string temp=c.output+".tmp";FILE*f=std::fopen(temp.c_str(),"wx");if(!f){tracker->fail("cannot create receipt");return -1;}
- std::fprintf(f,"{\n  \"status\": \"REGION_END_REACHED\",\n  \"region\": %llu,\n  \"warmup_regions\": %llu,\n  \"counter_scope\": \"global across both harts\",\n  \"restore_first_application_cycle\": %llu,\n  \"measurement_start_cycle\": %llu,\n  \"end_cycle\": %llu,\n  \"warmup_cycles\": %llu,\n  \"measured_cycles\": %llu,\n  \"perf_reset_request_cycle\": %llu,\n  \"start_pc\": \"0x%llx\",\n  \"start_count\": %llu,\n  \"end_pc\": \"0x%llx\",\n  \"end_count\": %llu,\n  \"application_retired_including_warmup\": %llu,\n  \"same_group_post_endpoint_instructions\": %llu,\n  \"final_group_difftest_passed\": true,\n  \"performance_accuracy_validated\": false,\n  \"boundary_precision\": \"retirement cycle; all cores final group checked; perf reset requested next cycle\",\n  \"harts\": [\n",
- (unsigned long long)c.region,(unsigned long long)c.warmup_regions,(unsigned long long)t.restore_cycle(),(unsigned long long)t.measurement_cycle(),(unsigned long long)t.end_cycle(),(unsigned long long)t.warmup_elapsed(),(unsigned long long)t.measurement_elapsed(),(unsigned long long)reset_cycle,(unsigned long long)c.start.pc,(unsigned long long)c.start.count,(unsigned long long)c.end.pc,(unsigned long long)t.count_end(),(unsigned long long)t.retired(),(unsigned long long)t.overshoot());
+ std::fprintf(f,"{\n  \"status\": \"REGION_END_REACHED\",\n  \"region\": %llu,\n  \"warmup_regions\": %llu,\n  \"counter_scope\": \"global across both harts\",\n  \"restore_first_application_cycle\": %llu,\n  \"measurement_start_cycle\": %llu,\n  \"end_cycle\": %llu,\n  \"warmup_cycles\": %llu,\n  \"measured_cycles\": %llu,\n  \"perf_reset_request_cycle\": %llu,\n  \"start_pc\": \"0x%llx\",\n  \"start_count\": %llu,\n  \"end_pc\": \"0x%llx\",\n  \"end_count\": %llu,\n  \"application_retired_including_warmup\": %llu,\n  \"same_group_post_endpoint_instructions\": %llu,\n  \"differential_checking\": %s,\n  \"final_group_difftest_passed\": %s,\n  \"performance_accuracy_validated\": false,\n  \"boundary_precision\": \"retirement cycle; all cores complete group observed; perf reset requested next cycle\",\n  \"harts\": [\n",
+ (unsigned long long)c.region,(unsigned long long)c.warmup_regions,(unsigned long long)t.restore_cycle(),(unsigned long long)t.measurement_cycle(),(unsigned long long)t.end_cycle(),(unsigned long long)t.warmup_elapsed(),(unsigned long long)t.measurement_elapsed(),(unsigned long long)reset_cycle,(unsigned long long)c.start.pc,(unsigned long long)c.start.count,(unsigned long long)c.end.pc,(unsigned long long)t.count_end(),(unsigned long long)t.retired(),(unsigned long long)t.overshoot(),differential_checking?"true":"false",differential_checking?"true":"false");
  for(unsigned h=0;h<2;h++)std::fprintf(f,"    {\"hart\": %u, \"started\": %s, \"first_pc\": \"0x%llx\", \"first_cycle\": %llu, \"application_retired_including_warmup\": %llu, \"application_retired_since_S_including_final_group\": %llu}%s\n",h,t.hart_started[h]?"true":"false",(unsigned long long)t.first_pc[h],(unsigned long long)t.first_cycle[h],(unsigned long long)t.hart_retired[h],(unsigned long long)(t.hart_retired[h]-t.measurement_baseline[h]),h==0?",":"");
  std::fprintf(f,"  ]");
  if(c.version==3){
    uint64_t all=0,app=0;
    for(unsigned h=0;h<2;h++){all+=t.measured_all(h);app+=t.measured_app(h);}
-   std::fprintf(f,",\n  \"schema_version\": 3,\n  \"instruction_interval\": \"(start-cycle complete retirement group, end-cycle complete retirement group] across both harts\",\n  \"instruction_source\": \"reference-expanded architectural commits, including kernel/runtime/skipped non-fused commits\",\n  \"application_population\": \"PC address range only; includes synchronization; not filtered BBV effective work\",\n  \"measured_retired_instructions_all\": %llu,\n  \"measured_retired_instructions_application_range\": %llu,\n  \"hardware_perf_counters_exact_to_marker\": false,\n  \"perf_reset_request_is_not_hardware_ack\": true,\n  \"measurement_harts\": [\n",(unsigned long long)all,(unsigned long long)app);
+   std::fprintf(f,",\n  \"schema_version\": 3,\n  \"instruction_interval\": \"(start-cycle complete retirement group, end-cycle complete retirement group] across both harts\",\n  \"instruction_source\": \"%s\",\n  \"application_population\": \"PC address range only; includes synchronization; not filtered BBV effective work\",\n  \"measured_retired_instructions_all\": %llu,\n  \"measured_retired_instructions_application_range\": %llu,\n  \"hardware_perf_counters_exact_to_marker\": false,\n  \"perf_reset_request_is_not_hardware_ack\": true,\n  \"measurement_harts\": [\n",differential_checking?"reference-expanded architectural commits, including kernel/runtime/skipped non-fused commits":"DUT architectural commits; fused application PCs expanded from pinned instruction layout",(unsigned long long)all,(unsigned long long)app);
    for(unsigned h=0;h<2;h++){
      std::fprintf(f,"    {\"hart\": %u, \"start_all_snapshot\": %llu, \"end_all_snapshot\": %llu, \"measured_retired_all\": %llu, \"warmup_retired_all_including_restore\": %llu, \"start_application_snapshot\": %llu, \"end_application_snapshot\": %llu, \"measured_retired_application_range\": %llu}%s\n",h,(unsigned long long)t.start_snapshot_all[h],(unsigned long long)t.end_snapshot_all[h],(unsigned long long)t.measured_all(h),(unsigned long long)t.start_snapshot_all[h],(unsigned long long)t.start_snapshot_app[h],(unsigned long long)t.end_snapshot_app[h],(unsigned long long)t.measured_app(h),h==0?",":"");
    }

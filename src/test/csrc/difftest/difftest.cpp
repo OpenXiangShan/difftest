@@ -19,6 +19,7 @@
 #include "difftrace.h"
 #include "dut.h"
 #include "looppoint.h"
+#include "looppoint-dut.h"
 #include "qemu-control.h"
 #include "flash.h"
 #include "goldenmem.h"
@@ -71,11 +72,9 @@ static void difftest_register_exit_handlers() {
   std::signal(SIGBUS, difftest_signal_handler);
 }
 
+static bool runtime_diff_enabled=true;
 int difftest_init(bool enabled, size_t ramsize) {
-  if (qemu_control::enabled() && !enabled) {
-    std::fprintf(stderr,"QEMU_CONTROL_CONFIG_ERROR: reference checking is required\n");
-    std::exit(2);
-  }
+  runtime_diff_enabled=enabled;
   looppoint::initialize(enabled);
 #if defined(CONFIG_DIFFTEST_SQUASH) || defined(CONFIG_DIFFTEST_REPLAY)
   if (looppoint::enabled()) looppoint::fail("squash/replay streams require observer rollback and are unsupported");
@@ -113,9 +112,9 @@ int difftest_state() {
     if (qemu_control::enabled()) {
       // Hardware TrapEvent precedes the corresponding checked commit by 3
       // cycles in the frozen model. Defer, then match PC and precise a0.
-      int result=qemu_control::process_trap(i,event->hasTrap,event->pc,event->cycleCnt,event->code);
+      int result=qemu_control::process_trap(i,event->hasTrap,event->pc,event->cycleCnt,event->code,runtime_diff_enabled);
       if (result<0) return STATE_BADTRAP;
-      event->hasTrap=0;
+      if(runtime_diff_enabled || result>0)event->hasTrap=0;
     }
     if (difftest[i]->get_trap_valid()) {
       return difftest[i]->get_trap_code();
@@ -144,6 +143,15 @@ int difftest_nstep(int step, bool enable_diff) {
         return ret;
     } else {
       difftest_set_dut();
+      if(looppoint::enabled()){
+#if !defined(BASIC_DIFFTEST_ONLY) || defined(FULL_BASIC_DIFF)
+        for(int hart=0;hart<NUM_CORES;hart++){
+          looppoint::observe_dut_group(hart,*difftest[hart]->dut,CONFIG_DIFF_COMMIT_WIDTH);
+        }
+#else
+        looppoint::fail("DUT commit PCs unavailable; rebuild with FULL_BASIC_DIFF=1");
+#endif
+      }
     }
     int status = difftest_state();
     if (status != STATE_RUNNING)

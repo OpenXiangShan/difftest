@@ -21,7 +21,17 @@ void record(unsigned hart, uint64_t pc, uint64_t cycle, uint64_t argument) {
   state.add(hart,pc,cycle,argument);
   std::fprintf(stderr,"QEMU_CONTROL_NOTIFY hart=%u pc=0x%llx cycle=%llu signal=0x%llx online=%d timer_policy=keep-timers\n",hart,(unsigned long long)pc,(unsigned long long)cycle,(unsigned long long)argument,state.online(hart));
 }
-int process_trap(unsigned hart,bool valid,uint64_t pc,uint64_t cycle,uint64_t code) {
+int process_trap(unsigned hart,bool valid,uint64_t pc,uint64_t cycle,uint64_t code,bool checked) {
+  if(!checked && enabled()){
+    if(!valid)return 0;
+    // TrapEvent.code is the trap instruction's precise execution result,
+    // not the architectural a0 snapshot after the full retirement group.
+    auto kind=classify(true,0x6b,code);
+    std::fprintf(stderr,"QEMU_CONTROL_DUT_TRAP hart=%u pc=0x%llx cycle=%llu code=0x%llx differential_checking=false\n",hart,(unsigned long long)pc,(unsigned long long)cycle,(unsigned long long)code);
+    if(kind==Kind::Notification)return 1;
+    if(kind==Kind::Exit)return 0;
+    return -1;
+  }
   if (!enabled()) return 0;
   try {
     if (valid) {
