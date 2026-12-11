@@ -18,6 +18,7 @@
 #include "dut.h"
 #include "flash.h"
 #include "ram.h"
+#include "ref_observer.h"
 
 bool FirstInstrCommitChecker::get_valid(const DifftestInstrCommit &probe) {
   return !state->has_commit && probe.valid;
@@ -32,6 +33,9 @@ void FirstInstrCommitChecker::init_ref(RefProxy &proxy, const DiffTestRegState &
   simMemory->clone_on_demand(
       [&proxy](uint64_t offset, void *src, size_t n) { proxy.mem_init(PMEM_BASE + offset, src, n, DUT_TO_REF); }, true);
   proxy.regcpy(&regs, FIRST_INST_ADDRESS);
+  if (mdp_oracle_ref_init) {
+    mdp_oracle_ref_init(&proxy);
+  }
 }
 
 int FirstInstrCommitChecker::check(const DifftestInstrCommit &probe) {
@@ -152,6 +156,12 @@ int InstrCommitChecker::check(const DifftestInstrCommit &probe) {
   // MMIO accessing should not be a branch or jump, just +2/+4 to get the next pc
   // to skip the checking of an instruction, just copy the reg state to reference design
   if (probe.skip || (DEBUG_MODE_SKIP(probe.valid, probe.pc, probe.inst))) {
+    if (mdp_oracle_ref_retire) {
+      mdp_oracle_ref_retire(proxy);
+    }
+    if (mdp_oracle_ref_invalidate) {
+      mdp_oracle_ref_invalidate();
+    }
     // We use the physical register file to get wdata
     proxy->skip_one(probe.isRVC, (probe.rfwen && probe.wdest != 0), probe.fpwen, probe.vecwen, probe.wdest,
                     commit_data);
@@ -161,6 +171,9 @@ int InstrCommitChecker::check(const DifftestInstrCommit &probe) {
   // Default: single step exec
   // when there's a fused instruction, let proxy execute more instructions.
   for (int j = 0; j < probe.nFused + 1; j++) {
+    if (mdp_oracle_ref_retire) {
+      mdp_oracle_ref_retire(proxy);
+    }
     proxy->ref_exec(1);
 #ifdef CONFIG_DIFFTEST_SQUASH
     state->commit_stamp = (state->commit_stamp + 1) % CONFIG_DIFFTEST_SQUASH_STAMPSIZE;

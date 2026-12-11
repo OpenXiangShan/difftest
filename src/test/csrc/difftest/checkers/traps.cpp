@@ -16,6 +16,7 @@
 
 #include "checkers.h"
 #include "dut.h"
+#include "ref_observer.h"
 
 enum {
   EX_IAM,       // instruction address misaligned
@@ -54,6 +55,9 @@ void ArchEventChecker::clear_valid(DifftestArchEvent &probe) {
 }
 
 int ArchEventChecker::check(const DifftestArchEvent &probe) {
+  if (mdp_oracle_ref_event) {
+    mdp_oracle_ref_event(probe.exceptionPC, probe.interrupt || probe.virtualInterruptIsHvictlInject);
+  }
   // interrupt has a higher priority than exception
   // TODO: we should ensure they don't happen at the same time
   if (probe.interrupt || probe.virtualInterruptIsHvictlInject) {

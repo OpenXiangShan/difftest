@@ -15,6 +15,7 @@
 ***************************************************************************************/
 
 #include "difftest.h"
+#include "ref_observer.h"
 #ifdef CONFIG_DIFFTEST_FORK_REF
 #include "fork_ref/fork_ref.h"
 #endif
@@ -791,6 +792,10 @@ inline int Difftest::check_all() {
     stats.exit_code = SimExitCode::difftest;
 #endif // FUZZER_LIB
     return DiffTestChecker::STATE_DIFF;
+  }
+
+  if (mdp_oracle_ref_sync) {
+    mdp_oracle_ref_sync(proxy);
   }
 
   return DiffTestChecker::STATE_OK;
