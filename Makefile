@@ -189,6 +189,20 @@ ifneq ($(RTL_INCLUDE),)
 SIM_VFLAGS += $(foreach p,$(RTL_INCLUDE),$(call handle_rtl_include_path,$(p)))
 endif
 
+# ChiselMap is supported by the Verilator emulator. The parent exports its
+# effective setting so RELEASE/VCS cannot link mismatched instrumentation.
+WITH_CHISELMAP ?= 0
+ifneq ($(filter 1,$(RELEASE) $(FPGA) $(VCS)),)
+override WITH_CHISELMAP = 0
+endif
+ifneq ($(filter simv simv-run,$(MAKECMDGOALS)),)
+override WITH_CHISELMAP = 0
+endif
+ifeq ($(WITH_CHISELMAP),1)
+SIM_CXXFILES += $(BUILD_DIR)/chisel_map.cpp
+SIM_CXXFLAGS += -I$(BUILD_DIR) -DENABLE_CHISEL_MAP
+endif
+
 # ChiselDB
 WITH_CHISELDB ?= 1
 ifeq ($(WITH_CHISELDB), 1)
