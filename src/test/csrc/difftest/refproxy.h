@@ -628,6 +628,8 @@ struct NonRegInterruptPending {
   bool platformIRPVstip;
   bool fromAIAMeip;
   bool fromAIASeip;
+  bool meipPlatSel;
+  bool seipPlatSel;
   bool localCounterOverflowInterruptReq;
 };
 

@@ -54,6 +54,8 @@ int NonRegInterruptPendingChecker::check(const DifftestNonRegInterruptPendingEve
   ip.platformIRPVstip = probe.platformIRPVstip;
   ip.fromAIAMeip = probe.fromAIAMeip;
   ip.fromAIASeip = probe.fromAIASeip;
+  ip.meipPlatSel = probe.meipPlatSel;
+  ip.seipPlatSel = probe.seipPlatSel;
   ip.localCounterOverflowInterruptReq = probe.localCounterOverflowInterruptReq;
   proxy->non_reg_interrupt_pending(ip);
   return STATE_OK;
