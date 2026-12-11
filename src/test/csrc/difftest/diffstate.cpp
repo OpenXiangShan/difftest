@@ -65,6 +65,11 @@ void DiffState::replay_snapshot() {
 #ifdef CONFIG_DIFFTEST_AMUCTRLEVENT
   copy_matrix_sw_rob(replay_matrix_sw_rob, matrix_sw_rob);
 #endif // CONFIG_DIFFTEST_AMUCTRLEVENT
+#ifdef CONFIG_DIFFTEST_CMOINVALEVENT
+  if (!cmo_inval_lines.empty() || !replay_cmo_inval_lines.empty()) {
+    replay_cmo_inval_lines = cmo_inval_lines;
+  }
+#endif // CONFIG_DIFFTEST_CMOINVALEVENT
 #ifdef CONFIG_DIFFTEST_MSYNCEVENT
   replay_msync_event_queue = msync_event_queue;
 #endif // CONFIG_DIFFTEST_MSYNCEVENT
@@ -80,7 +85,7 @@ void DiffState::replay_restore() {
   store_hash_queue = {};
 #endif // CONFIG_DIFFTEST_STOREHASHEVENT
 #ifdef CONFIG_DIFFTEST_CMOINVALEVENT
-  cmo_inval_event_set.clear();
+  cmo_inval_lines = replay_cmo_inval_lines;
 #endif // CONFIG_DIFFTEST_CMOINVALEVENT
 #if defined(CONFIG_DIFFTEST_LOADEVENT) && defined(CONFIG_DIFFTEST_SQUASH)
   load_event_queue = {};
