@@ -34,6 +34,9 @@ PGO_RUN_OPT += 	1>$(PGO_DIR)/`date +%s`.log \
 				2>$(PGO_DIR)/`date +%s`.err
 
 
+# Allow multi-hart workloads to supply an independently validated training driver.
+PGO_TRAIN_COMMAND ?= $(PGO_TARGET) $(PGO_RUN_OPT)
+
 pgo-build:
 ifeq ($(and $(PGO_WORKLOAD),$(PGO_CLEAN_OBJ),$(PGO_BUILD_TARGET),$(PGO_TARGET)),)
 	$(error PGO_WORKLOAD, PGO_CLEAN_OBJ, PGO_BUILD_TARGET and PGO_TARGET must all be set)
@@ -42,7 +45,11 @@ ifneq ($(PGO_BOLT),1)
 	@echo "If available, please use install llvm-bolt for much reduced PGO build time."
 	@echo "Building PGO profile..."
 	@stat $(PGO_WORKLOAD) > /dev/null
+ifeq ($(PGO_RESUME_GENERATE),1)
+	@echo "Resuming validated profile-generation objects; Make owns adapter rebuild and relink."
+else
 	@$(MAKE) $(PGO_CLEAN_OBJ)
+endif
 	@mkdir -p $(PGO_DIR)
 	@sync -d $(BUILD_DIR) $(PGO_EMU_DIR)
 	@$(MAKE) $(PGO_BUILD_TARGET) \
@@ -50,7 +57,7 @@ ifneq ($(PGO_BOLT),1)
 					   PGO_LDFLAGS="-fprofile-generate=$(PGO_DIR)"
 	@echo "Training emu with PGO Workload..."
 	@sync -d $(BUILD_DIR) $(PGO_EMU_DIR)
-	$(PGO_TARGET) $(PGO_RUN_OPT)
+	$(PGO_TRAIN_COMMAND)
 	@sync -d $(BUILD_DIR) $(PGO_EMU_DIR)
 ifdef LLVM_PROFDATA
 # When using LLVM's profile-guided optimization, the raw data can not
@@ -87,6 +94,9 @@ else # ifneq ($(PGO_BOLT),1)
 	@echo "Training emu with PGO Workload..."
 	@mkdir -p $(PGO_DIR)
 	@sync -d $(BUILD_DIR) $(PGO_EMU_DIR)
+ifdef PGO_BOLT_TRAIN_COMMAND
+	$(PGO_BOLT_TRAIN_COMMAND)
+else
 	@((perf record -j any,u -o $(PGO_DIR)/perf.data -- sh -c "\
 		$(PGO_TARGET).pre-bolt $(PGO_RUN_OPT) || true") && \
 		(TMPDIR=$(PGO_DIR) perf2bolt -p=$(PGO_DIR)/perf.data -o=$(PGO_DIR)/perf.fdata $(PGO_TARGET).pre-bolt || true)) || \
@@ -95,9 +105,11 @@ else # ifneq ($(PGO_BOLT),1)
 			-instrument --instrumentation-file=$(PGO_DIR)/perf.fdata \
 			-o $(PGO_DIR)/emu.instrumented && \
 		($(PGO_DIR)/emu.instrumented $(PGO_RUN_OPT) || true))
+endif
 	@echo "Processing BOLT profile data..."
 	@$(LLVM_BOLT) $(PGO_TARGET).pre-bolt -o $(PGO_TARGET) -data=$(PGO_DIR)/perf.fdata -reorder-blocks=ext-tsp || \
-		(echo -e "\033[31mBOLT optimization failed, fallback to non-PGO build\033[0m" && \
-		mv $(PGO_TARGET).pre-bolt $(PGO_TARGET))
+		(if [ "$(PGO_BOLT_STRICT)" = "1" ]; then \
+			echo "BOLT optimization failed; preserving pre-bolt input" >&2; exit 1; \
+		else mv $(PGO_TARGET).pre-bolt $(PGO_TARGET); fi)
 endif # ifneq ($(PGO_BOLT),1)
 	@sync -d $(BUILD_DIR) $(PGO_EMU_DIR)
