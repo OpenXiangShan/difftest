@@ -18,6 +18,9 @@
 `include "DifftestMacros.svh"
 module DifftestEndpoint(
   input  wire        clock,
+`ifdef CONFIG_HAS_LLC_ASYNC_CLOCK
+  input  wire        llc_async_clock,
+`endif // CONFIG_HAS_LLC_ASYNC_CLOCK
   input  wire        reset,
 
 `ifdef ENABLE_WORKLOAD_SWITCH
@@ -344,12 +347,21 @@ always @(posedge clock) begin
   end
 end
 `else
+reg [7:0] _res;
+`ifdef CONFIG_HAS_LLC_ASYNC_CLOCK
+// DPI writes at the rising edge settle before the falling-edge comparison.
+always @(negedge clock or posedge reset) begin
+  if (reset)
+    _res <= 8'b0;
+  else if (n_cycles && |difftest_step)
+    _res <= simv_nstep(difftest_step);
+end
+`else
 /*
  * for other platform, we introduce a delayed difftest step
  * mechanism to make sure all difftest state was updated properly
  * before `simv_step()` called.
  */
-reg [7:0] _res;
 event simv_step_event;
 // check difftest_step
 always @(posedge clock) begin
@@ -367,6 +379,7 @@ always @(simv_step_event or posedge reset) begin
   else
     _res <= simv_nstep(difftest_step);
 end
+`endif // CONFIG_HAS_LLC_ASYNC_CLOCK
 // update to `simv_result` at next cycle
 always @(posedge clock) begin
   if (reset || simv_result == `SIMV_GOODTRAP || simv_result == `SIMV_EXCEED) begin
@@ -416,7 +429,11 @@ assign workload_switch = simv_result == `SIMV_GOODTRAP || simv_result == `SIMV_E
  * uart output
  */
 assign difftest_uart_in_ch = 8'hff;
+`ifdef CONFIG_HAS_LLC_ASYNC_CLOCK
+always @(posedge llc_async_clock) begin
+`else
 always @(posedge clock) begin
+`endif // CONFIG_HAS_LLC_ASYNC_CLOCK
   if (!reset && difftest_uart_out_valid) begin
     $fwrite(32'h8000_0001, "%c", difftest_uart_out_ch);
     $fflush();

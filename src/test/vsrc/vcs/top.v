@@ -112,25 +112,61 @@ end
   `define RESET_COUNTER
 `endif
 
+`ifdef CONFIG_HAS_LLC_ASYNC_CLOCK
+function automatic integer get_soc_half_period();
+  integer half_period;
+  begin
+    half_period = 1;
+    void'($value$plusargs("soc-half-period=%d", half_period));
+    if (half_period <= 0) $fatal(1, "soc-half-period must be positive");
+    get_soc_half_period = half_period;
+  end
+endfunction
+`endif // CONFIG_HAS_LLC_ASYNC_CLOCK
+
 `ifndef RESET_COUNTER
 initial begin
+`ifdef CONFIG_HAS_LLC_ASYNC_CLOCK
+  integer reset_delay;
+  integer soc_half_period;
+  soc_half_period = get_soc_half_period();
+  reset_delay = (4 * soc_half_period > 100) ? (4 * soc_half_period) : 100;
+  #(reset_delay) reset = 0;
+`else
   #100 reset = 0;
+`endif // CONFIG_HAS_LLC_ASYNC_CLOCK
+end
+`else
+`ifdef CONFIG_HAS_LLC_ASYNC_CLOCK
+reg [31:0] reset_counter;
+integer reset_cycles;
+initial begin
+  integer soc_half_period;
+  reset_counter = 32'd0;
+  soc_half_period = get_soc_half_period();
+  reset_cycles = (2 * soc_half_period > 100) ? (2 * soc_half_period) : 100;
 end
 `else
 reg [7:0] reset_counter;
 initial reset_counter = 0;
+`endif // CONFIG_HAS_LLC_ASYNC_CLOCK
 always @(posedge clock) begin
 `ifdef ENABLE_WORKLOAD_SWITCH
   if (workload_switch) begin
-    reset_counter <= 8'd0;
+    reset_counter <= '0;
     reset         <= 1'b1;
     $display("workload switch");
   end
   else
 `endif // ENABLE_WORKLOAD_SWITCH
   begin
+`ifdef CONFIG_HAS_LLC_ASYNC_CLOCK
+    reset_counter <= reset_counter + 32'd1;
+    if (reset && (reset_counter == reset_cycles)) begin
+`else
     reset_counter <= reset_counter + 8'd1;
     if (reset && (reset_counter == 8'd100)) begin
+`endif // CONFIG_HAS_LLC_ASYNC_CLOCK
       reset <= 1'b0;
     end
   end
@@ -230,8 +266,39 @@ DifftestClockGate gate(
   assign core_clock = sim_clock;
 `endif // CONFIG_DIFFTEST_CLOCKGATE
 
+`ifdef CONFIG_HAS_LLC_ASYNC_CLOCK
+wire llc_clock;
+reg soc_clock;
+initial begin
+  integer soc_half_period;
+  soc_half_period = get_soc_half_period();
+  soc_clock = 1'b0;
+  forever #(soc_half_period) soc_clock = ~soc_clock;
+end
+`ifdef CONFIG_DIFFTEST_CLOCKGATE
+reg [1:0] soc_clock_enable_sync;
+always @(posedge soc_clock or posedge reset) begin
+  if (reset)
+    soc_clock_enable_sync <= 2'b11;
+  else
+    soc_clock_enable_sync <= {soc_clock_enable_sync[0], clock_enable};
+end
+
+DifftestClockGate soc_gate(
+  .CK(soc_clock),
+  .E(soc_clock_enable_sync[1]),
+  .Q(llc_clock)
+);
+`else
+  assign llc_clock = soc_clock;
+`endif // CONFIG_DIFFTEST_CLOCKGATE
+`endif // CONFIG_HAS_LLC_ASYNC_CLOCK
+
 SimTop sim(
   .clock(core_clock),
+`ifdef CONFIG_HAS_LLC_ASYNC_CLOCK
+  .llcAsyncClock(llc_clock),
+`endif // CONFIG_HAS_LLC_ASYNC_CLOCK
   .reset(reset),
 `ifdef FPGA_SIM
   .difftest_pcie_clock(difftest_pcie_clock),
@@ -288,6 +355,9 @@ SimTop sim(
 
 DifftestEndpoint difftest(
   .clock(sim_clock),
+`ifdef CONFIG_HAS_LLC_ASYNC_CLOCK
+  .llc_async_clock(llc_clock),
+`endif // CONFIG_HAS_LLC_ASYNC_CLOCK
   .reset(reset),
 `ifdef ENABLE_WORKLOAD_SWITCH
   .workload_switch(workload_switch),
