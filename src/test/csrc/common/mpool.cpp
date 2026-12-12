@@ -86,9 +86,83 @@ void MemoryIdxPool::cleanup() {
     munmap(memory_order_ptr, capacity * sizeof(MemoryChunk));
 #endif
   if (memory_base)
-    munmap(memory_base, capacity * mem_block_size);
+    munmap(memory_base, slab_mode ? ring_bytes : capacity * mem_block_size);
   if (shared)
     munmap(shared, sizeof(Shared));
+}
+
+bool MemoryIdxPool::write_slab(uint32_t frame_type, uint64_t aux, const void *payload, uint32_t payload_bytes) {
+  if (!slab_mode || frame_type == 0) {
+    fail();
+    return false;
+  }
+  const size_t aligned = (sizeof(SlabHeader) + static_cast<size_t>(payload_bytes) + 15) & ~size_t(15);
+  if (aligned > ring_bytes / 2) {
+    fprintf(stderr, "Compressed slab too large (%zu bytes) for ring (%zu bytes)\n", aligned, ring_bytes);
+    fail();
+    return false;
+  }
+  const size_t mask = ring_bytes - 1;
+  size_t off = static_cast<size_t>(slab_producer & mask);
+  const size_t rem = ring_bytes - off;
+  const bool need_wrap = rem < aligned;
+  const size_t total_advance = (need_wrap ? rem : 0) + aligned;
+
+  while (slab_producer + total_advance > slab_safe_until) {
+    if (shared->stopped.load(std::memory_order_acquire))
+      return false;
+    slab_safe_until = retained_from() + ring_bytes;
+    if (slab_producer + total_advance > slab_safe_until)
+      std::this_thread::yield();
+  }
+  if (shared->stopped.load(std::memory_order_acquire))
+    return false;
+
+  if (need_wrap) {
+    auto *pad = reinterpret_cast<SlabHeader *>(memory_base + off);
+    pad->frame_type = 0;
+    pad->payload_bytes = 0;
+    pad->aux = 0;
+    slab_producer += rem;
+    off = 0;
+  }
+  auto *hdr = reinterpret_cast<SlabHeader *>(memory_base + off);
+  hdr->frame_type = frame_type;
+  hdr->payload_bytes = payload_bytes;
+  hdr->aux = aux;
+  if (payload_bytes > 0)
+    memcpy(memory_base + off + sizeof(SlabHeader), payload, payload_bytes);
+  slab_producer += aligned;
+  shared->head.store(slab_producer, std::memory_order_release);
+  return !aborted();
+}
+
+bool MemoryIdxPool::read_slab(SlabView &out) {
+  if (!slab_mode || aborted())
+    return false;
+  const uint64_t head = shared->head.load(std::memory_order_acquire);
+  const size_t mask = ring_bytes - 1;
+  while (consumer < head) {
+    const size_t off = static_cast<size_t>(consumer & mask);
+    const auto *hdr = reinterpret_cast<const SlabHeader *>(memory_base + off);
+    if (hdr->frame_type == 0) {
+      consumer += (ring_bytes - off);
+      shared->readers[reader_id].cursor.store(consumer, std::memory_order_release);
+      continue;
+    }
+    const size_t aligned = (sizeof(SlabHeader) + static_cast<size_t>(hdr->payload_bytes) + 15) & ~size_t(15);
+    if (off + aligned > ring_bytes || aligned > ring_bytes / 2) {
+      fail();
+      return false;
+    }
+    out.frame_type = hdr->frame_type;
+    out.payload_bytes = hdr->payload_bytes;
+    out.aux = hdr->aux;
+    out.payload = reinterpret_cast<const uint8_t *>(memory_base + off + sizeof(SlabHeader));
+    out.aligned_size = aligned;
+    return true;
+  }
+  return false;
 }
 
 bool MemoryIdxPool::write_free_chunk(uint8_t idx, size_t mem_idx) {

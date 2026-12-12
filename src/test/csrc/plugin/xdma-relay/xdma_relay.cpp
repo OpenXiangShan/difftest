@@ -61,6 +61,187 @@ bool XdmaRelayClient::enabled() {
   return getenv("XDMA_RELAY_LISTEN") != nullptr;
 }
 
+bool XdmaRelayClient::compressed_pool_enabled() {
+#ifdef NO_ZSTD_COMPRESSION
+  return false;
+#else
+  const char *v = getenv("XDMA_RELAY_COMPRESSED_POOL");
+  return v && strcmp(v, "0") != 0 && strcmp(v, "false") != 0 && strcmp(v, "off") != 0;
+#endif
+}
+
+size_t XdmaRelayClient::compressed_pool_bytes(size_t default_slots) {
+  // Minimum 16 MiB ring ensures ring_bytes / 2 (8 MiB) strictly exceeds MAX_WIRE_PAYLOAD (~4.6 MiB).
+  if (const char *mb_env = getenv("XDMA_RELAY_POOL_MB")) {
+    char *end = nullptr;
+    unsigned long mb = strtoul(mb_env, &end, 10);
+    if (end && !*end && mb >= 16 && mb <= 4096) {
+      size_t bytes = size_t(mb) << 20;
+      size_t p2 = size_t(16) << 20;
+      while (p2 < bytes && p2 < (size_t(4096) << 20))
+        p2 <<= 1;
+      return p2;
+    }
+  }
+  size_t raw_bytes = default_slots * 768;
+  size_t target = std::max<size_t>(16u << 20, raw_bytes / 12);
+  size_t p2 = 16u << 20;
+  while (p2 < target && p2 < (256u << 20))
+    p2 <<= 1;
+  return p2;
+}
+
+struct XdmaRelaySlabDecoder::Impl {
+#ifndef NO_ZSTD_COMPRESSION
+  ZSTD_DCtx *dctx = nullptr;
+  std::vector<uint8_t> raw_scratch;
+#endif
+  Impl() {
+#ifndef NO_ZSTD_COMPRESSION
+    dctx = ZSTD_createDCtx();
+    if (dctx)
+      ZSTD_DCtx_setParameter(dctx, ZSTD_d_windowLogMax, MAX_ZSTD_WINDOW_LOG);
+#endif
+  }
+  ~Impl() {
+#ifndef NO_ZSTD_COMPRESSION
+    if (dctx)
+      ZSTD_freeDCtx(dctx);
+#endif
+  }
+};
+
+XdmaRelaySlabDecoder::XdmaRelaySlabDecoder() : impl(std::make_unique<Impl>()) {}
+XdmaRelaySlabDecoder::~XdmaRelaySlabDecoder() = default;
+
+bool XdmaRelaySlabDecoder::decode_to_beats(uint32_t frame_type, uint64_t aux, const uint8_t *payload,
+                                           uint32_t payload_bytes, std::vector<uint8_t> &beats_out) {
+#ifdef NO_ZSTD_COMPRESSION
+  (void)frame_type;
+  (void)aux;
+  (void)payload;
+  (void)payload_bytes;
+  (void)beats_out;
+  errno = ENOTSUP;
+  return false;
+#else
+  if (!impl || !impl->dctx) {
+    errno = ENOMEM;
+    return false;
+  }
+  if (frame_type == FRAME_MASK32) {
+    if (!decode_mask32_to_beats(payload, payload_bytes, impl->dctx, beats_out)) {
+      errno = EPROTO;
+      return false;
+    }
+    return true;
+  }
+  if (frame_type == FRAME_RAW) {
+    uint32_t raw_sz = static_cast<uint32_t>(aux & 0xffffffffu);
+    uint8_t expected_idx = static_cast<uint8_t>((aux >> 32) & 0xffu);
+    const uint8_t *raw_ptr = payload;
+    size_t raw_len = payload_bytes;
+    if (raw_sz > 0) {
+      if (raw_sz > MAX_BLOCK || (raw_sz % 768) != 0) {
+        errno = EPROTO;
+        return false;
+      }
+      impl->raw_scratch.resize(raw_sz);
+      if (!zstd_oneshot_decompress_exact(impl->dctx, payload, payload_bytes, impl->raw_scratch.data(), raw_sz)) {
+        errno = EPROTO;
+        return false;
+      }
+      raw_ptr = impl->raw_scratch.data();
+      raw_len = raw_sz;
+    } else if ((raw_len % 768) != 0) {
+      errno = EPROTO;
+      return false;
+    }
+    const size_t npkts = raw_len / 768;
+    beats_out.clear();
+    beats_out.reserve(npkts * 512);
+    for (size_t p = 0; p < npkts; ++p) {
+      const uint8_t *pkt = raw_ptr + p * 768;
+      const uint8_t want = static_cast<uint8_t>(expected_idx + p);
+      for (int b = 0; b < 8; ++b) {
+        const uint8_t *e = pkt + b * 96;
+        // Match dma_packet_is_padding(): padding[0]==1 is transport padding (discard), >1 is invalid.
+        if (e[0] != want || e[65] > 1) {
+          beats_out.clear();
+          errno = EPROTO;
+          return false;
+        }
+        if (e[65] == 0)
+          beats_out.insert(beats_out.end(), e + 1, e + 65);
+      }
+    }
+    return true;
+  }
+  errno = EPROTO;
+  return false;
+#endif
+}
+
+std::unique_ptr<XdmaRelaySlabDecoder> XdmaRelayClient::create_slab_decoder() const {
+  return std::make_unique<XdmaRelaySlabDecoder>();
+}
+
+int XdmaRelayClient::read_raw_slab(unsigned channel, uint32_t &frame_type, uint32_t &aux,
+                                   std::vector<uint8_t> &payload) {
+#ifdef NO_ZSTD_COMPRESSION
+  (void)channel;
+  (void)frame_type;
+  (void)aux;
+  (void)payload;
+  errno = ENOTSUP;
+  return -1;
+#else
+  int fd = streams.at(channel);
+  if (!started[channel]) {
+    if (!put(fd, STREAM_START_V2))
+      return -1;
+    started[channel] = true;
+  }
+  ChannelDecoder *dec = impl->decoders.at(channel).get();
+  if (dec->fatal_err) {
+    errno = dec->fatal_err;
+    return -1;
+  }
+  if (dec->eof)
+    return 0;
+  if (!recv_frame(fd, frame_type, aux, payload)) {
+    dec->fatal_err = errno ? errno : EIO;
+    errno = dec->fatal_err;
+    return -1;
+  }
+  dec->total_wire += 12 + payload.size();
+  if (frame_type == FRAME_EOF) {
+    if (!payload.empty()) {
+      dec->fatal_err = EPROTO;
+      errno = EPROTO;
+      return -1;
+    }
+    if (aux == 0) {
+      dec->eof = true;
+      return 0;
+    }
+    if (aux == ETIMEDOUT) {
+      errno = ETIMEDOUT;
+      return -1;
+    }
+    dec->fatal_err = static_cast<int>(aux);
+    errno = dec->fatal_err;
+    return -1;
+  }
+  if (frame_type == FRAME_MASK32 && payload.size() >= 20) {
+    dec->total_raw += static_cast<uint64_t>(get_le32(payload.data())) * 768;
+  } else if (frame_type == FRAME_RAW) {
+    dec->total_raw += (aux > 0) ? aux : payload.size();
+  }
+  return 1;
+#endif
+}
+
 XdmaRelayClient::XdmaRelayClient(size_t packet_bytes, unsigned channels) : owner(getpid()) {
   std::string token = token_file(getenv("XDMA_RELAY_TOKEN_FILE"));
   const char *port_string = getenv("XDMA_RELAY_PORT");
