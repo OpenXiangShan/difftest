@@ -165,6 +165,7 @@ private:
   std::unique_ptr<MemoryIdxPool> packet_pool;
   bool fork_readers = false;
   bool batch_read = false;
+  bool use_compressed_pool = false;
   std::atomic<bool> receive_finished[CONFIG_DMA_CHANNELS]{};
   std::thread receive_thread[CONFIG_DMA_CHANNELS];
   std::thread process_thread;

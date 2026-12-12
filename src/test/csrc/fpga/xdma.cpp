@@ -19,6 +19,9 @@
 #include "mpool.h"
 #include "ram.h"
 #include "reftrace/refdrive_trace.h"
+#ifndef FPGA_SIM
+#include "wire.h"
+#endif
 #include <algorithm>
 #include <chrono>
 #include <cstring>
@@ -60,14 +63,6 @@ template <typename Func, typename Obj, typename... Args> void thread_wrapper(Fun
 }
 
 FpgaXdma::FpgaXdma(bool fork_readers, size_t pool_slots, bool batch_read) {
-#ifdef USE_THREAD_MEMPOOL
-  this->fork_readers = fork_readers;
-  this->batch_read = batch_read;
-  packet_pool = std::make_unique<MemoryIdxPool>(sizeof(FpgaPackgeHead), fork_readers ? pool_slots : NUM_BLOCKS);
-  if (fork_readers)
-    g_packet_pool = packet_pool.get();
-#endif
-
 #ifndef FPGA_SIM
   if (XdmaRelayClient::enabled()) {
     if (batch_read) {
@@ -75,8 +70,33 @@ FpgaXdma::FpgaXdma(bool fork_readers, size_t pool_slots, bool batch_read) {
       exit(EXIT_FAILURE);
     }
     relay = std::make_unique<XdmaRelayClient>(sizeof(FpgaPackgeHead), CONFIG_DMA_CHANNELS);
-    return;
   }
+#endif
+
+#ifdef USE_THREAD_MEMPOOL
+  this->fork_readers = fork_readers;
+  this->batch_read = batch_read;
+  const size_t nominal_slots = fork_readers ? pool_slots : NUM_BLOCKS;
+#ifndef FPGA_SIM
+  use_compressed_pool = relay && (CONFIG_DMA_CHANNELS <= 1) && (DMA_PACKGE_NUM == 8) &&
+                        (CONFIG_DIFFTEST_BATCH_BYTELEN == 64) && (sizeof(FpgaPackgeHead) == 768) &&
+                        XdmaRelayClient::compressed_pool_enabled();
+#endif
+  if (use_compressed_pool) {
+    const size_t ring_bytes = XdmaRelayClient::compressed_pool_bytes(nominal_slots);
+    packet_pool = std::make_unique<MemoryIdxPool>(sizeof(FpgaPackgeHead), nominal_slots, ring_bytes);
+    printf("[fpga-host] CompressedSlabPool enabled: %zu MiB ring (vs %.1f MiB raw 768B pool)\n", ring_bytes >> 20,
+           (nominal_slots * sizeof(FpgaPackgeHead)) / (1024.0 * 1024.0));
+  } else {
+    packet_pool = std::make_unique<MemoryIdxPool>(sizeof(FpgaPackgeHead), nominal_slots);
+  }
+  if (fork_readers)
+    g_packet_pool = packet_pool.get();
+#endif
+
+#ifndef FPGA_SIM
+  if (relay)
+    return;
 #endif
 
   for (int i = 0; i < CONFIG_DMA_CHANNELS; i++) {
@@ -378,6 +398,75 @@ void FpgaXdma::read_xdma_thread(int channel) {
     receive_finished[channel].store(true, std::memory_order_release);
     return;
   }
+#ifndef FPGA_SIM
+  if (use_compressed_pool && relay) {
+    uint8_t expected_idx = 0;
+    std::vector<uint8_t> payload;
+#ifdef CONFIG_DIFFTEST_FORK_REF
+    std::chrono::steady_clock::time_point timeout_start{};
+#endif
+    while (running && signal_num == 0) {
+      if (packet_pool->aborted())
+        break;
+      uint32_t ftype = 0, wire_aux = 0;
+      int r = relay->read_raw_slab(channel, ftype, wire_aux, payload);
+      if (r < 0 && errno == EINTR)
+        continue;
+#ifdef CONFIG_DIFFTEST_FORK_REF
+      if (r < 0 && errno == ETIMEDOUT && fork_readers && difftest_ref_fork_draining() && running && signal_num == 0) {
+        const auto now = std::chrono::steady_clock::now();
+        if (timeout_start == std::chrono::steady_clock::time_point{})
+          timeout_start = now;
+        if (now - timeout_start < std::chrono::minutes(5)) {
+          fprintf(stderr, "XDMA C2H idle timeout; retrying while fork checkers drain\n");
+          continue;
+        }
+      }
+#endif
+      if (r <= 0) {
+        if (!running || signal_num != 0)
+          break;
+        fprintf(stderr, "XDMA receive failed or ended in compressed slab stream (r=%d errno=%d)\n", r, errno);
+        packet_pool->fail();
+        running = false;
+        break;
+      }
+
+      uint64_t slab_aux = wire_aux;
+      bool valid = false;
+      if (ftype == xdma_relay::FRAME_MASK32) {
+        if (payload.size() >= 20) {
+          uint32_t npkts = xdma_relay::get_le32(payload.data());
+          if (npkts >= 1 && npkts <= xdma_relay::MAX_FRAME_PKTS && static_cast<uint8_t>(wire_aux) == expected_idx) {
+            expected_idx = static_cast<uint8_t>(expected_idx + npkts);
+            valid = true;
+          }
+        }
+      } else if (ftype == xdma_relay::FRAME_RAW) {
+        size_t raw_sz = (wire_aux > 0) ? static_cast<size_t>(wire_aux) : payload.size();
+        if (raw_sz > 0 && raw_sz <= xdma_relay::MAX_BLOCK && (raw_sz % 768) == 0) {
+          slab_aux = static_cast<uint64_t>(wire_aux) | (static_cast<uint64_t>(expected_idx) << 32);
+          expected_idx = static_cast<uint8_t>(expected_idx + raw_sz / 768);
+          valid = true;
+        }
+      }
+      if (!valid) {
+        fprintf(stderr, "XDMA invalid compressed slab frame (type=%u aux=%u len=%zu expected_idx=%u)\n", ftype,
+                wire_aux, payload.size(), expected_idx);
+        packet_pool->fail();
+        running = false;
+        break;
+      }
+      if (!packet_pool->write_slab(ftype, slab_aux, payload.data(), static_cast<uint32_t>(payload.size()))) {
+        if (packet_pool->aborted())
+          running = false;
+        break;
+      }
+    }
+    receive_finished[channel].store(true, std::memory_order_release);
+    return;
+  }
+#endif
   constexpr size_t packet_bytes = sizeof(FpgaPackgeHead);
   size_t mem_get_idx = 0;
   size_t max_packets = 1; // The first read sets the driver's FIFO packet length.
@@ -434,6 +523,8 @@ void FpgaXdma::read_xdma_thread(int channel) {
       }
 #endif
       if (size <= 0 || (batch_read && (static_cast<size_t>(size) > requested || size % packet_bytes != 0))) {
+        if (!running || signal_num != 0)
+          break;
         fprintf(stderr, "XDMA receive failed or ended inside a packet\n");
         packet_pool->fail();
         running = false;
@@ -470,6 +561,53 @@ void FpgaXdma::process_packets() {
     else if (packet_abort)
       packet_abort();
   };
+#ifndef FPGA_SIM
+  if (use_compressed_pool && relay) {
+    auto decoder = relay->create_slab_decoder();
+    std::vector<uint8_t> slab_beats;
+    while (running && signal_num == 0) {
+      if (packet_pool->aborted()) {
+        abort();
+        return;
+      }
+      MemoryIdxPool::SlabView sv;
+      if (!packet_pool->read_slab(sv)) {
+        if (fork_readers && poll_callbacks && packet_idle && packet_idle()) {
+          abort();
+          return;
+        }
+        std::this_thread::yield();
+        continue;
+      }
+      if (!decoder->decode_to_beats(sv.frame_type, sv.aux, sv.payload, sv.payload_bytes, slab_beats)) {
+        fprintf(stderr, "XDMA compressed slab decode failed (type=%u errno=%d)\n", sv.frame_type, errno);
+        packet_pool->fail();
+        abort();
+        return;
+      }
+      // Advance shared ring cursor before feeding beats so any mid-slab fork()
+      // inherits slab_beats via CoW and pins its reader cursor at the next slab.
+      packet_pool->advance_slab(sv.aligned_size);
+      const size_t n_beats = slab_beats.size() / 64;
+      for (size_t b = 0; b < n_beats && running && signal_num == 0; ++b) {
+        if (packet_pool->aborted()) {
+          abort();
+          return;
+        }
+        v_difftest_Batch(slab_beats.data() + b * 64);
+        if (((b + 1) & 7u) == 0 && fork_readers && poll_callbacks && packet_idle && packet_idle()) {
+          abort();
+          return;
+        }
+      }
+      if (fork_readers && poll_callbacks && packet_idle && packet_idle()) {
+        abort();
+        return;
+      }
+    }
+    return;
+  }
+#endif
   uint8_t recv_count = 0;
   while (running && signal_num == 0) {
     if (packet_pool->aborted()) {
