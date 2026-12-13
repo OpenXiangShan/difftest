@@ -70,6 +70,20 @@ public:
   inline void set_log_end(uint64_t end) override {
     dut->set_difftest__DOT__logCtrl__DOT__end(end);
   }
+
+#ifdef GSIM_TRACE_FST
+  // The generator exposes these methods only for a trace-enabled model.
+  inline void waveform_init(uint64_t /* cycles */, const char *filename) override {
+    dut->setWaveformPath(filename != nullptr ? filename : "waveform.fst");
+    dut->enableWaveform();
+  }
+  inline void waveform_init(uint64_t cycles) override {
+    waveform_init(cycles, "waveform.fst");
+  }
+  inline void waveform_tick() override {
+    dut->dump();
+  }
+#endif
 };
 
 #endif // __SIMULATOR_GSIM_H
