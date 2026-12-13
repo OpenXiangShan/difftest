@@ -16,6 +16,7 @@
 #ifndef __XDMA_RELAY_H__
 #define __XDMA_RELAY_H__
 #include <cstdint>
+#include <memory>
 #include <mutex>
 #include <sys/types.h>
 #include <vector>
@@ -32,6 +33,7 @@ public:
   void stop();
 
 private:
+  struct Impl;
   pid_t owner;
   int control = -1;
   std::vector<int> streams;
@@ -39,5 +41,6 @@ private:
   std::vector<std::vector<char>> pending;
   std::vector<size_t> offset;
   std::mutex commands;
+  std::unique_ptr<Impl> impl;
 };
 #endif
