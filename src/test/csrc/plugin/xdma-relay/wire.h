@@ -620,6 +620,10 @@ inline bool decode_mask32_slab(const uint8_t *payload, size_t payload_bytes, uin
   return decode_mask32_impl(payload, payload_bytes, first_idx, dctx, out_768, true);
 }
 
+inline bool decode_mask32_to_beats(const uint8_t *payload, size_t payload_bytes, ZSTD_DCtx *dctx,
+                                   std::vector<uint8_t> &out_beats) {
+  return decode_mask32_impl(payload, payload_bytes, 0, dctx, out_beats, false);
+}
 #endif // NO_ZSTD_COMPRESSION
 } // namespace xdma_relay
 #endif

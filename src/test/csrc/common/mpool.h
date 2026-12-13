@@ -156,6 +156,21 @@ private:
 
 public:
   static constexpr unsigned MAX_READERS = 128;
+  struct alignas(16) SlabHeader {
+    uint32_t frame_type;    // 0 = wrap padding, else wire frame type
+    uint32_t payload_bytes; // contiguous payload length immediately following header
+    uint64_t aux;           // expected packet idx (for FRAME_RAW_PKTS) or 0
+  };
+  static_assert(sizeof(SlabHeader) == 16, "SlabHeader must be 16 bytes");
+
+  struct SlabView {
+    uint32_t frame_type = 0;
+    uint32_t payload_bytes = 0;
+    uint64_t aux = 0;
+    const uint8_t *payload = nullptr;
+    size_t aligned_size = 0;
+  };
+
   MemoryIdxPool(uint64_t block_size, size_t count = NUM_BLOCKS) : mem_block_size(block_size), capacity(count) {
     const size_t limit = std::numeric_limits<size_t>::max();
     if (count < 2048 || (count & (count - 1)) || block_size == 0 || block_size > limit || count > limit / block_size)
@@ -183,6 +198,24 @@ public:
       throw;
     }
   }
+  MemoryIdxPool(uint64_t block_size, size_t count, size_t slab_ring_bytes)
+      : mem_block_size(block_size), capacity(count), slab_mode(true), ring_bytes(slab_ring_bytes) {
+    if (block_size == 0 || count < 2048 || (count & (count - 1)) || slab_ring_bytes < (size_t{1} << 20) ||
+        (slab_ring_bytes & (slab_ring_bytes - 1)))
+      throw std::runtime_error("Slab ring pool requires power-of-two ring >= 1 MiB and valid nominal slots");
+    try {
+      shared = new (map(sizeof(Shared))) Shared();
+      if (!shared->head.is_lock_free() || !shared->reader_epoch.is_lock_free() ||
+          !shared->readers[0].cursor.is_lock_free())
+        throw std::runtime_error("Slab ring pool requires lock-free shared atomics");
+      memory_base = static_cast<char *>(map(ring_bytes));
+      slab_safe_until = ring_bytes;
+      shared->readers[0].active.store(true, std::memory_order_release);
+    } catch (...) {
+      cleanup();
+      throw;
+    }
+  }
   ~MemoryIdxPool() {
     cleanup();
   }
@@ -194,6 +227,18 @@ public:
   char *read_busy_chunk();
   void set_free_chunk() {
     shared->readers[reader_id].cursor.store(++consumer, std::memory_order_release);
+  }
+  bool is_slab_mode() const {
+    return slab_mode;
+  }
+  size_t slab_ring_capacity() const {
+    return ring_bytes;
+  }
+  bool write_slab(uint32_t frame_type, uint64_t aux, const void *payload, uint32_t payload_bytes);
+  bool read_slab(SlabView &out);
+  void advance_slab(size_t aligned_size) {
+    consumer += aligned_size;
+    shared->readers[reader_id].cursor.store(consumer, std::memory_order_release);
   }
   unsigned add_reader();
   void enter_reader(unsigned id);
@@ -258,6 +303,10 @@ private:
 #endif
   uint64_t consumer = 0;
   unsigned reader_id = 0;
+  bool slab_mode = false;
+  size_t ring_bytes = 0;
+  uint64_t slab_producer = 0;
+  uint64_t slab_safe_until = 0;
 };
 extern MemoryIdxPool *g_packet_pool;
 #endif
