@@ -47,6 +47,7 @@ object Delta {
 
     deltaCpp += "#ifndef __DIFFTEST_DELTA_H__"
     deltaCpp += "#define __DIFFTEST_DELTA_H__"
+    deltaCpp += "#include <cstring>"
     deltaCpp += "#include \"difftest-state.h\""
     deltaCpp += (new DiffDeltaInfo).toCppDeclaration(true, true)
     deltaCpp +=
