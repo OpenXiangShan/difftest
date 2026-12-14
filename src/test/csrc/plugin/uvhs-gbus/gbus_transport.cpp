@@ -1,8 +1,5 @@
-// clang-format off
 #include "gbus_transport.h"
-#include <cstring> // Generated difftest-dpic.h / difftest-delta.h use memset/memcpy without including <cstring>.
 #include "difftest-dpic.h"
-// clang-format on
 #include "xdma.h"
 #include "z16_decode.h"
 #include <algorithm>
@@ -10,6 +7,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <fcntl.h>
 #include <limits>
 #include <sys/stat.h>
