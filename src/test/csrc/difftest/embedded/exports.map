@@ -1,0 +1,4 @@
+{
+  global: rtl_difftest_*;
+  local: *;
+};

@@ -40,6 +40,8 @@
 #endif // CONFIG_DIFFTEST_QUERY
 
 Difftest **difftest = NULL;
+
+#ifndef CONFIG_DIFFTEST_EMBEDDED
 static volatile sig_atomic_t difftest_signal_handling = 0;
 
 static void difftest_signal_handler(int signo) {
@@ -295,6 +297,8 @@ void difftest_replay_head(int head) {
 }
 #endif // CONFIG_DIFFTEST_REPLAY
 
+#endif // !CONFIG_DIFFTEST_EMBEDDED
+
 Difftest::Difftest(int coreid) {
   state = new DiffState(coreid);
 
@@ -350,10 +354,13 @@ Difftest::~Difftest() {
 }
 
 void Difftest::init_checkers() {
+#ifndef CONFIG_DIFFTEST_EMBEDDED
+  // Embedded clients supply the initial state and control the simulation clock.
   checkers.push_back(new TimeoutChecker([this]() -> DifftestTrapEvent & { return dut->trap; }, state, proxy));
 
   add_sync_checker(new FirstInstrCommitChecker([this]() -> DifftestInstrCommit & { return dut->commit[0]; }, state,
                                                proxy, [this]() -> const DiffTestRegState & { return dut->regs; }));
+#endif
 
   // Record stores each cycle; checking waits for their stamps or the complete non-squash batch.
 #ifdef CONFIG_DIFFTEST_STOREEVENT

@@ -16,6 +16,8 @@
 
 #include "checkers.h"
 #include "dut.h"
+
+#ifndef CONFIG_DIFFTEST_EMBEDDED
 #include "flash.h"
 #include "ram.h"
 
@@ -74,6 +76,7 @@ int TimeoutChecker::check(const DifftestTrapEvent &probe) {
 
   return STATE_OK;
 }
+#endif // !CONFIG_DIFFTEST_EMBEDDED
 
 #define DEBUG_MEM_REGION(v, f) (f <= (DEBUG_MEM_BASE + 0x1000) && f >= DEBUG_MEM_BASE && v)
 #define IS_LOAD_STORE(instr)   (((instr & 0x7f) == 0x03) || ((instr & 0x7f) == 0x23))
