@@ -1,0 +1,16 @@
+{
+  "cpu": "gem5-embedded",
+  "numCores": 1,
+  "cmdConfigs": ["U"],
+  "bundles": [
+    {"className": "difftest.DiffArchIntRegState", "classArgs": {}, "delay": 0},
+    {"className": "difftest.DiffArchFpRegState", "classArgs": {}, "delay": 0},
+    {"className": "difftest.DiffCSRState", "classArgs": {}, "delay": 0},
+    {"className": "difftest.DiffFpCSRState", "classArgs": {}, "delay": 0},
+    {"className": "difftest.DiffInstrCommit", "classArgs": {"nPhyRegs": 32}, "delay": 0},
+    {"className": "difftest.DiffArchEvent", "classArgs": {}, "delay": 0},
+    {"className": "difftest.DiffTrapEvent", "classArgs": {}, "delay": 0},
+    {"className": "difftest.DiffLrScEvent", "classArgs": {}, "delay": 0},
+    {"className": "difftest.DiffNonRegInterruptPendingEvent", "classArgs": {}, "delay": 0}
+  ]
+}
