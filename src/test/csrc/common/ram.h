@@ -80,7 +80,7 @@ public:
 
 class MmapMemory : public SimMemory {
 private:
-  uint64_t *ram = nullptr;
+  uint64_t *ram;
   uint64_t img_size;
   bool clone_full_mem;
   int cow_fd = -1;
@@ -93,19 +93,19 @@ public:
   bool seal_cow();
   void *create_cow_branch() override;
   uint64_t pad_img_size(uint64_t align);
-  void clone(std::function<void(void *, size_t)> func, bool skip_zero = false) override {
+  void clone(std::function<void(void *, size_t)> func, bool skip_zero = false) {
     size_t n_bytes = (skip_zero && !clone_full_mem) ? img_size : get_size();
     func(ram, n_bytes);
   }
-  uint64_t &at(uint64_t index) override {
+  uint64_t &at(uint64_t index) {
     on_access(index);
     return ram[index];
   }
 
-  uint64_t *as_ptr() override {
+  uint64_t *as_ptr() {
     return ram;
   }
-  uint64_t get_img_size() override {
+  virtual inline uint64_t get_img_size() {
     return img_size;
   }
 };
@@ -198,6 +198,10 @@ struct dramsim3_meta {
 void mcsim_backend_init();
 void mcsim_backend_step();
 void mcsim_backend_finish();
+#endif
+
+#ifdef WITH_EXTERNAL_MEMORY_BACKEND
+extern "C" bool external_memory_backend_bind(uint64_t base_addr);
 #endif
 
 #endif

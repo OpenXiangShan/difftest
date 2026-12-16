@@ -107,8 +107,8 @@ __device__ __forceinline__ void mfmacc_cute_fp32_element(cute_mma_model::FloatFo
 }
 
 template <class src1_t, class src2_t>
-__global__ void mmacc_cute_int32_batch_kernel(const CudaMmaBatchDescriptor *descriptors, const uint8_t *src1,
-                                              const uint8_t *src2, uint8_t *src3) {
+__global__ void mmacc_cute_int8_batch_kernel(const CudaMmaBatchDescriptor *descriptors, const uint8_t *src1,
+                                             const uint8_t *src2, uint8_t *src3) {
   const CudaMmaBatchDescriptor &desc = descriptors[blockIdx.y];
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
   mmacc_int8_tensor<std::is_signed<src1_t>::value, std::is_signed<src2_t>::value, kMmaReduceWidthBytes>(desc, src1,
@@ -119,6 +119,40 @@ __global__ void mmacc_cute_int32_batch_kernel(const CudaMmaBatchDescriptor *desc
     mmacc_cute_int32_element<src1_t, src2_t>(desc, src1, src2, src3, idx);
   }
 #endif
+}
+
+static __device__ __forceinline__ int32_t decode_int4(const uint8_t *row, int k, int sign_bit) {
+  const int32_t nibble = (row[k / 2] >> (4 * (k % 2))) & 15;
+  return (nibble ^ sign_bit) - sign_bit;
+}
+
+template <class src1_t, class src2_t>
+__global__ void mmacc_cute_int4_batch_kernel(const CudaMmaBatchDescriptor *descriptors, const uint8_t *src1,
+                                             const uint8_t *src2, uint8_t *src3) {
+  const auto &desc = descriptors[blockIdx.y];
+  const int idx = blockIdx.x * blockDim.x + threadIdx.x;
+  if (idx >= desc.tile_m * desc.tile_n)
+    return;
+
+  const int i = idx / desc.tile_n;
+  const int j = idx % desc.tile_n;
+  const auto *src1_row = src1 + desc.src1_offset + i * kMmaSourceRowBytes;
+  const auto *src2_row = src2 + desc.src2_offset + j * kMmaSourceRowBytes;
+  auto *dst = src3 + desc.src3_offset;
+  int64_t acc = cute_mma_model::wrap_signed(read_u32_device(dst, i, j, kMmaResultRowBytes), 32);
+  constexpr int src1_sign_bit = std::is_signed<src1_t>::value ? 8 : 0;
+  constexpr int src2_sign_bit = std::is_signed<src2_t>::value ? 8 : 0;
+
+  // Two INT4 lanes per byte give one half-dot of kMmaReduceWidthBytes lanes.
+  for (int begin = 0; begin < desc.tile_k; begin += kMmaReduceWidthBytes) {
+    const int end = min(begin + kMmaReduceWidthBytes, static_cast<int>(desc.tile_k));
+    int32_t dot = 0;
+    for (int k = begin; k < end; ++k)
+      dot += decode_int4(src1_row, k, src1_sign_bit) * decode_int4(src2_row, k, src2_sign_bit);
+    acc = cute_mma_model::add_int32(acc, dot, desc.sat);
+  }
+
+  write_u32_device(dst, i, j, kMmaResultRowBytes, static_cast<uint32_t>(acc));
 }
 
 __global__ void mfmacc_cute_fp32_batch_kernel(cute_mma_model::FloatFormat format,
@@ -181,19 +215,29 @@ bool cuda_mma_backend_launch_kernel(CudaMmaType type, const CudaMmaBatchDescript
 
   switch (type) {
     case CudaMmaType::U8U8:
-      mmacc_cute_int32_batch_kernel<uint8_t, uint8_t>
+      mmacc_cute_int8_batch_kernel<uint8_t, uint8_t>
           <<<int_grid, block_size, 0, stream>>>(descriptors, src1, src2, src3);
       break;
     case CudaMmaType::U8S8:
-      mmacc_cute_int32_batch_kernel<uint8_t, int8_t>
-          <<<int_grid, block_size, 0, stream>>>(descriptors, src1, src2, src3);
+      mmacc_cute_int8_batch_kernel<uint8_t, int8_t><<<int_grid, block_size, 0, stream>>>(descriptors, src1, src2, src3);
       break;
     case CudaMmaType::S8U8:
-      mmacc_cute_int32_batch_kernel<int8_t, uint8_t>
-          <<<int_grid, block_size, 0, stream>>>(descriptors, src1, src2, src3);
+      mmacc_cute_int8_batch_kernel<int8_t, uint8_t><<<int_grid, block_size, 0, stream>>>(descriptors, src1, src2, src3);
       break;
     case CudaMmaType::S8S8:
-      mmacc_cute_int32_batch_kernel<int8_t, int8_t><<<int_grid, block_size, 0, stream>>>(descriptors, src1, src2, src3);
+      mmacc_cute_int8_batch_kernel<int8_t, int8_t><<<int_grid, block_size, 0, stream>>>(descriptors, src1, src2, src3);
+      break;
+    case CudaMmaType::U4U4:
+      mmacc_cute_int4_batch_kernel<uint8_t, uint8_t><<<grid, block_size, 0, stream>>>(descriptors, src1, src2, src3);
+      break;
+    case CudaMmaType::U4S4:
+      mmacc_cute_int4_batch_kernel<uint8_t, int8_t><<<grid, block_size, 0, stream>>>(descriptors, src1, src2, src3);
+      break;
+    case CudaMmaType::S4U4:
+      mmacc_cute_int4_batch_kernel<int8_t, uint8_t><<<grid, block_size, 0, stream>>>(descriptors, src1, src2, src3);
+      break;
+    case CudaMmaType::S4S4:
+      mmacc_cute_int4_batch_kernel<int8_t, int8_t><<<grid, block_size, 0, stream>>>(descriptors, src1, src2, src3);
       break;
     case CudaMmaType::Fp8E5M2ToFp32:
       mfmacc_cute_fp32_specialized_kernel<cute_mma_model::FloatFormat::Fp8E5M2>

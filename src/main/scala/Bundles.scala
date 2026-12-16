@@ -176,6 +176,10 @@ class TriggerCSRState extends DifftestBaseBundle {
   val tinfo = UInt(64.W)
 }
 
+class SSPCSRState extends DifftestBaseBundle {
+  val ssp = UInt(64.W)
+}
+
 class ArchRenameTable(numRegs: Int, numPhyRegs: Int) extends DifftestBaseBundle {
   val value = Vec(numRegs, UInt(log2Ceil(numPhyRegs).W))
 }
@@ -456,7 +460,7 @@ class AmuCtrlEvent extends DifftestBaseBundle with HasValid {
 }
 
 // Matrix-register write beats; finish marks the end of the instruction.
-class AmuWritebackEvent(val nBanks: Int = 8, val wordsPerBank: Int = 4, val hasMask: Boolean = true)
+class AmuWritebackEvent(val nBanks: Int = 8, val wordsPerBank: Int = 4, val hasMask: Boolean = true, addrBits: Int = 8)
   extends DifftestBaseBundle
   with HasValid {
   require(nBanks > 0, s"nBanks should be positive, got $nBanks")
@@ -464,10 +468,20 @@ class AmuWritebackEvent(val nBanks: Int = 8, val wordsPerBank: Int = 4, val hasM
 
   val pc = UInt(64.W)
   val bankValid = UInt(nBanks.W)
-  val bankAddr = Vec(nBanks, UInt(8.W))
+  val bankAddr = Vec(nBanks, UInt(addrBits.W))
   val data = Vec(nBanks * wordsPerBank, UInt(64.W))
+  // bankMask enables the low nibble. XOR with halfMask for the high nibble.
+  val halfMask = Option.when(hasMask)(Vec(nBanks, UInt((wordsPerBank * 8).W)))
   val bankMask = Option.when(hasMask)(Vec(nBanks, UInt((wordsPerBank * 8).W)))
   val finish = Bool()
+}
+
+class AmuWritebackBlock(val wordsPerWrite: Int, addrBits: Int = 8) extends DifftestBaseBundle with HasValid {
+  val pc = UInt(64.W)
+  val count = UInt(4.W)
+  val finish = Bool()
+  val bankAddr = Vec(8, UInt(addrBits.W))
+  val data = Vec(8 * wordsPerWrite, UInt(64.W))
 }
 
 // Completion notification for mstore/mrelease; validity implies completion.

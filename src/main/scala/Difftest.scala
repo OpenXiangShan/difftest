@@ -315,6 +315,13 @@ class DiffTriggerCSRState extends TriggerCSRState with DifftestBundle {
   override val supportsDelta: Boolean = true
 }
 
+class DiffSSPCSRState extends SSPCSRState with DifftestBundle {
+  override val desiredCppName: String = "sspcsr"
+  override val desiredRegOffset: Option[Int] = Some(10)
+  override val updateDependency: Seq[String] = Seq("commit", "event")
+  override val supportsDelta: Boolean = true
+}
+
 private[difftest] class DiffArchIntRegState extends ArchIntRegState with DifftestBundle {
   override val desiredCppName: String = "xrf"
   override val desiredRegOffset: Option[Int] = Some(0)
@@ -575,15 +582,23 @@ class DiffAmuCtrlEvent extends AmuCtrlEvent with DifftestBundle with DifftestWit
   override val squashGroup: Seq[String] = Seq("REF", "MATRIX")
 }
 
-class DiffAmuWritebackEvent(nBanks: Int = 8, wordsPerBank: Int = 4, hasMask: Boolean = true)
-  extends AmuWritebackEvent(nBanks, wordsPerBank, hasMask)
+class DiffAmuWritebackEvent(nBanks: Int = 8, wordsPerBank: Int = 4, hasMask: Boolean = true, addrBits: Int = 8)
+  extends AmuWritebackEvent(nBanks, wordsPerBank, hasMask, addrBits)
   with DifftestBundle
   with DifftestWithIndex {
   override val desiredCppName: String = "amu_writeback"
 
   override def classArgs: Map[String, Any] =
-    Map("nBanks" -> nBanks, "wordsPerBank" -> wordsPerBank, "hasMask" -> hasMask)
+    Map("nBanks" -> nBanks, "wordsPerBank" -> wordsPerBank, "hasMask" -> hasMask, "addrBits" -> addrBits)
 
+  override val squashGroup: Seq[String] = Seq("MATRIX")
+}
+
+class DiffAmuWritebackBlock(wordsPerWrite: Int, addrBits: Int = 8)
+  extends AmuWritebackBlock(wordsPerWrite, addrBits)
+  with DifftestBundle {
+  override val desiredCppName: String = "amu_writeback_block"
+  override def classArgs: Map[String, Any] = Map("wordsPerWrite" -> wordsPerWrite, "addrBits" -> addrBits)
   override val squashGroup: Seq[String] = Seq("MATRIX")
 }
 

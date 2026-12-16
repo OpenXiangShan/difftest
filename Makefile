@@ -227,10 +227,20 @@ endif
 endif
 endif
 
-# External memory timing backends are mutually exclusive.
-MEMORY_BACKEND_COUNT := $(words $(filter 1,$(WITH_DRAMSIM3) $(WITH_MCSIM)))
+# External memory backends are mutually exclusive.
+MEMORY_BACKEND_COUNT := $(words $(filter 1,$(WITH_DRAMSIM3) $(WITH_MCSIM) $(WITH_EXTERNAL_MEMORY_BACKEND)))
 ifneq ($(filter-out 0 1,$(MEMORY_BACKEND_COUNT)),)
-$(error WITH_DRAMSIM3 and WITH_MCSIM are mutually exclusive)
+$(error WITH_DRAMSIM3, WITH_MCSIM and WITH_EXTERNAL_MEMORY_BACKEND are mutually exclusive)
+endif
+
+# External memory backends must set both WITH_EXTERNAL_MEMORY_BACKEND=1 and
+# EXTERNAL_MEMORY_BACKEND_MK=<path>; passing only the .mk path is ignored.
+ifeq ($(WITH_EXTERNAL_MEMORY_BACKEND),1)
+ifeq ($(strip $(EXTERNAL_MEMORY_BACKEND_MK)),)
+$(error EXTERNAL_MEMORY_BACKEND_MK is not set)
+endif
+SIM_CXXFLAGS += -DWITH_EXTERNAL_MEMORY_BACKEND
+include $(EXTERNAL_MEMORY_BACKEND_MK)
 endif
 
 # co-simulation with DRAMsim3

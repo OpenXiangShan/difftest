@@ -440,6 +440,7 @@ object DPIC {
     interfaceCpp += "#define __DIFFTEST_DPIC_H__"
     interfaceCpp += ""
     interfaceCpp += "#include <cstdint>"
+    interfaceCpp += "#include <cstring>"
     interfaceCpp += "#include \"difftest-state.h\""
     interfaceCpp += "#ifdef CONFIG_DIFFTEST_QUERY"
     interfaceCpp += "#include \"difftest-query.h\""

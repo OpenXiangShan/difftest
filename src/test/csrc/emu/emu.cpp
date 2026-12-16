@@ -123,7 +123,7 @@ Emulator::Emulator(int argc, const char *argv[])
     if (args.footprints_name) {
       simMemory = new MmapMemoryWithFootprints(args.image, ram_size, args.footprints_name, args.random_mem, args.seed);
     } else {
-      simMemory = new MmapMemory(args.image, ram_size, args.random_mem, args.seed);
+      init_ram(args.image, ram_size, args.random_mem, args.seed);
 #ifdef WITH_DRAMSIM3
       dramsim3_init(args.dramsim3_ini, args.dramsim3_outdir);
 #endif
@@ -169,6 +169,13 @@ Emulator::Emulator(int argc, const char *argv[])
            simMemory->get_img_size(), simMemory->get_size());
     }
   }
+
+#ifdef WITH_EXTERNAL_MEMORY_BACKEND
+  if (!external_memory_backend_bind(PMEM_BASE)) {
+    fprintf(stderr, "Error: failed to bind external memory backend to difftest RAM\n");
+    exit(1);
+  }
+#endif
 
 #ifdef ENABLE_CHISEL_DB
   init_db(args.dump_db, (args.select_db != NULL), args.select_db);
