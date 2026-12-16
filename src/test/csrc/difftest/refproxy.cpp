@@ -211,6 +211,9 @@ void RefProxy::regcpy(const DiffTestRegState *regs, uint64_t pc) {
 #ifdef CONFIG_DIFFTEST_TRIGGERCSRSTATE
   memcpy(&state.triggercsr, &regs->triggercsr, sizeof(state.triggercsr));
 #endif //CONFIG_DIFFTEST_TRIGGERCSRSTATE
+#ifdef CONFIG_DIFFTEST_SSPCSRSTATE
+  memcpy(&state.sspcsr, &regs->sspcsr, sizeof(state.sspcsr));
+#endif // CONFIG_DIFFTEST_SSPCSRSTATE
   ref_regcpy(&state, DUT_TO_REF, false);
 };
 
@@ -242,6 +245,9 @@ int RefProxy::compare(DiffTestState *dut) {
 #ifdef CONFIG_DIFFTEST_TRIGGERCSRSTATE
                          PROXY_COMPARE(triggercsr),
 #endif // CONFIG_DIFFTEST_TRIGGERCSRSTATE
+#ifdef CONFIG_DIFFTEST_SSPCSRSTATE
+                         PROXY_COMPARE(sspcsr),
+#endif // CONFIG_DIFFTEST_SSPCSRSTATE
                          PROXY_COMPARE(csr)
 
   };
@@ -302,6 +308,9 @@ void RefProxy::display(DiffTestState *dut) {
 #ifdef CONFIG_DIFFTEST_TRIGGERCSRSTATE
     PROXY_COMPARE_AND_DISPLAY(triggercsr, regs_name_triggercsr)
 #endif // CONFIG_DIFFTEST_TRIGGERCSRSTATE
+#ifdef CONFIG_DIFFTEST_SSPCSRSTATE
+    PROXY_COMPARE_AND_DISPLAY(sspcsr, regs_name_sspcsr)
+#endif // CONFIG_DIFFTEST_SSPCSRSTATE
   } else {
     ref_reg_display();
   }

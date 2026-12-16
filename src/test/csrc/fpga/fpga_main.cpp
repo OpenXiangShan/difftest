@@ -185,13 +185,13 @@ void fpga_init() {
       throw std::invalid_argument("Packet pool order is outside the supported range");
     const bool fork_readers = args.enable_diff && args.ref_mode == RefMode::FORK;
     const size_t pool_slots = size_t{1} << args.packet_pool_log2;
-    xdma_device = new FpgaXdma(fork_readers, pool_slots);
+    xdma_device = new FpgaXdma(fork_readers, pool_slots, args.xdma_batch_read);
   } catch (const std::exception &error) {
     fprintf(stderr, "[fpga-host] packet pool initialization failed: %s\n", error.what());
     exit(1);
   }
 #else
-  xdma_device = new FpgaXdma();
+  xdma_device = new FpgaXdma(false, NUM_BLOCKS, args.xdma_batch_read);
 #endif
 #endif
 #if defined(USE_THREAD_MEMPOOL) && !defined(DIFFTEST_HOSTIF_GBUS)
@@ -325,6 +325,9 @@ void fpga_finish() {
   }
 #endif
 
+  // Disable the DiffTest link after receiver/worker threads stop, before
+  // transport teardown and any ILA upload.
+  xdma_device->fpga_io(HOST_IO_LINK_ENABLE, false);
   delete xdma_device;
 
   if (args.refdrive_trace_name)
@@ -399,8 +402,6 @@ int fpga_get_result(uint8_t step) {
   if (trapCode != STATE_RUNNING) {
     xdma_device->fpga_io(HOST_IO_ILA_TRIGGER, true);
     fpga_ila_triggered = true;
-    // Release endpoint backpressure while ILA collects post-trigger samples.
-    xdma_device->fpga_io(HOST_IO_LINK_ENABLE, false);
     if (trapCode == STATE_GOODTRAP)
       return FPGA_GOODTRAP;
     else

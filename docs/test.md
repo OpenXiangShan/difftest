@@ -71,6 +71,8 @@ When enabled and run directly in an interactive terminal, UART output and host l
 
 `fpga-host` uses the same build flag as the other targets: pass `SPLITVIEW=1` to enable splitview. At runtime, pass `--no-squash` to disable squash or `--squash-size=NUM` to set the maximum fused instruction count (`0`-`255`, default `255`). Use `--no-squash-after-instr=NUM` to begin with squash enabled and disable it after the specified committed-instruction count. `NUM` accepts an uppercase `K`, `M`, or `B` suffix, such as `6.67B`, and is rounded to the nearest instruction.
 
+Pass `--xdma-batch-read` to `fpga-host` to batch local XDMA reads directly into the packet pool. Build with `USE_THREAD_MEMPOOL=1` and `DMA_CHANNELS=1`, and load an XDMA driver with C2H FIFO batch support, built with `POLLING=1` and loaded with `c2h_fifo_slots` in the range 2–512. The first read sets the packet size, and later reads request up to 32 packets.
+
 Key runtime options:
 
 | Option | Effect |
@@ -88,26 +90,6 @@ Key runtime options:
 | `--mma-cpu-threads=N` | Maximum workers in the shared CPU MMA service across DUT cores (default `1`). Asynchronous CPU builds use a standalone `difftest-mma-worker`; synchronous and CUDA builds ignore this option. |
 | `--dump-wave` | Dump waveform (from `-b` cycle; requires `EMU_TRACE`) |
 | `--wave-path=FILE` | Custom waveform output path |
-
-Single-core Linux emu automatically enables RAM COW when the loaded image is at
-least 1 GiB after decompression and the REF advertises support through
-`difftest_supports_mem_cow`. The threshold uses loaded bytes, not the compressed
-file size or the configured RAM capacity. No manual COW options are needed.
-It requires difftest, linear RAM and no snapshots. Other configurations and older
-REFs keep the ordinary copy path.
-If preparing the memfd fails, automatic mode keeps the original anonymous RAM
-and uses ordinary copies. If sealing the backing fails, emu reports the error
-and exits.
-
-Automatic selection promotes the loaded RAM to a sparse memfd in 1 MiB chunks,
-releasing copied source pages as it goes. Any restorer overwrite and RAM copy
-are applied before sealing the backing and creating independent private DUT,
-Golden Memory and REF mappings. Guest addresses and initial bytes are preserved.
-Build a matching NEMU REF with
-`riscv64-xs-ref_defconfig` and pass its `.so` using `--diff`. Promotion adds a
-sparse copy during startup; writes allocate private pages, so savings depend on
-how much each model changes. The immutable initial backing remains allocated
-until the mappings are released.
 
 ### 2.2 simv (VCS Top with Verilator Backend)
 

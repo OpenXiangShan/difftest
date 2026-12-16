@@ -145,13 +145,13 @@ __device__ __forceinline__ uint32_t reduce_chunk(const uint8_t *a, const uint8_t
       group_sum += aligned;
     }
     if (group < groups_per_half)
-      first_half = fixed_add(first_half, group_sum, 32);
+      first_half += group_sum;
     else
-      second_half = fixed_add(second_half, group_sum, 32);
+      second_half += group_sum;
   }
-  first_half = fixed_add(first_half, align_c(c, max_exponent_token), 32);
-  const uint32_t result =
-      static_cast<uint32_t>(uses_second_product_half(Format) ? fixed_add(first_half, second_half, 32) : first_half);
+  first_half += align_c(c, max_exponent_token);
+  const int64_t sum = uses_second_product_half(Format) ? first_half + second_half : first_half;
+  const uint32_t result = rescale_fp32_sum(sum, max_exponent_token);
   if ((special & 1) || (special & 6) == 6)
     return 0x7fc00000u;
   if (special & 2)
