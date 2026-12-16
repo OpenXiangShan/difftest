@@ -19,7 +19,7 @@ import chisel3._
 import chisel3.util._
 import difftest._
 import difftest.common.DifftestWiring
-import difftest.util.Delayer
+import difftest.util.{Delayer, DifftestClockGate}
 import difftest.dpic.DPIC
 import difftest.preprocess.Preprocess
 import difftest.squash.Squash
@@ -301,12 +301,28 @@ class GatewayEndpoint(instanceWithDelay: Seq[(DifftestBundle, Int)], config: Gat
     ce := ((!valid || ready) && !ilaReached.getOrElse(false.B)) || reset.asBool
   }
 
+  val delayerClock = Option.when(config.hasClockGate && config.isFPGA && !config.traceLoad) {
+    val gate = Module(new DifftestClockGate).suggestName("delayerClockGate")
+    gate.CK := clock
+    gate.E := reset.asBool || decoupledIn.fire
+    gate.Q
+  }
+
   if (config.traceLoad) {
     decoupledIn.bits := in_bundle
   } else {
-    val delayed = MixedVecInit(
-      in_bundle.zip(instanceWithDelay.map(_._2)).map { case (i, d) => Delayer(i, d, decoupledIn.fire) }.toSeq
-    )
+    val delayed = delayerClock match {
+      case Some(clk) =>
+        withClock(clk) {
+          MixedVecInit(
+            in_bundle.zip(instanceWithDelay.map(_._2)).map { case (i, d) => Delayer(i, d, true.B) }.toSeq
+          )
+        }
+      case None =>
+        MixedVecInit(
+          in_bundle.zip(instanceWithDelay.map(_._2)).map { case (i, d) => Delayer(i, d, decoupledIn.fire) }.toSeq
+        )
+    }
     if (config.traceDump) Trace(delayed)
     decoupledIn.bits := delayed
   }
@@ -316,7 +332,7 @@ class GatewayEndpoint(instanceWithDelay: Seq[(DifftestBundle, Int)], config: Gat
   }
 
   val preprocessed = if (config.needPreprocess) {
-    Preprocess(decoupledIn, config)
+    Preprocess(decoupledIn, config, delayerClock)
   } else {
     decoupledIn
   }

@@ -21,7 +21,7 @@ import chisel3.util._
 import difftest._
 import difftest.common.FileControl
 import difftest.gateway.GatewayConfig
-import difftest.util.{LookupTree, PipelineConnect}
+import difftest.util.PipelineConnect
 
 import scala.collection.mutable.ListBuffer
 
@@ -125,9 +125,10 @@ class DeltaSplitter(v_gen: Valid[DifftestBundle], filter: Option[UInt], config: 
   val group_size = first_group_updates.length
   val r_group_updates = RegInit(0.U(group_size.W))
   val group_updates = Mux(needUpdate, first_group_updates.asUInt, r_group_updates)
-  val group_idx = PriorityEncoder(group_updates)
-  val mask = (~0.U(group_size.W) << (group_idx +& 1.U)).asUInt(group_size - 1, 0)
-  val next_group_updates = group_updates.asUInt & mask
+  // Isolate and clear the lowest set group directly via carry chains instead of a
+  // linear PriorityEncoder -> dynamic barrel-shift -> one-hot decode round-trip.
+  val group_oh = group_updates & (0.U(group_size.W) - group_updates)
+  val next_group_updates = group_updates & (group_updates - 1.U)
   when(needUpdate) {
     r_group_updates := Mux(out.fire, next_group_updates, first_group_updates.asUInt)
   }.elsewhen(out.fire) {
@@ -141,7 +142,7 @@ class DeltaSplitter(v_gen: Valid[DifftestBundle], filter: Option[UInt], config: 
   in.ready := !RegNext(inPending || visiblePending, false.B)
   out.valid := group_updates =/= 0.U
   out.bits.zipWithIndex.foreach { case (gen, idx) =>
-    val sel_map = Seq.tabulate(group_size) { gid =>
+    val sel_deltas = Seq.tabulate(group_size) { gid =>
       val seqID = gid * config.deltaLimit + idx
       val delta = WireInit(0.U.asTypeOf(Valid(new DiffDeltaElem(v_gen.bits))))
       if (seqID < elems.length) {
@@ -150,9 +151,9 @@ class DeltaSplitter(v_gen: Valid[DifftestBundle], filter: Option[UInt], config: 
         delta.bits.index := seqID.U
         delta.bits.data := elems(seqID)
       }
-      (gid.U, delta)
+      delta
     }
-    gen := LookupTree(group_idx, sel_map)
+    gen := Mux1H(group_oh, sel_deltas)
   }
 }
 
@@ -201,8 +202,11 @@ class DeltaEndpoint(bundles: Seq[Valid[DifftestBundle]], config: GatewayConfig) 
   val deltas = splitters.flatMap(_.out.bits)
 
   val deltaInfo = Wire(Valid(new DiffDeltaInfo))
+  // Derive aggregate delta validity from splitter out.valid (group_updates.orR)
+  // rather than reducing post-mux lane valids so toSink_q CE bypasses group selection.
+  val anyDelta = VecInit(splitters.map(_.out.valid)).asUInt.orR
   // Only transfer deltaInfo when there is no pending deltas
-  val lastPending = VecInit(deltas.map(_.valid)).asUInt.orR && !inPending.asUInt.orR
+  val lastPending = anyDelta && !inPending.asUInt.orR
   deltaInfo.valid := lastPending
   deltaInfo.bits.valid := lastPending
   deltaInfo.bits.coreid := 0.U
@@ -219,7 +223,7 @@ class DeltaEndpoint(bundles: Seq[Valid[DifftestBundle]], config: GatewayConfig) 
   val withDeltas = MixedVecInit((nonDeltaBits ++ deltas ++ Seq(deltaInfo)).toSeq)
   val out = IO(Decoupled(chiselTypeOf(withDeltas)))
 
-  out.valid := VecInit(withDeltas.map(_.valid)).asUInt.orR
+  out.valid := anyDelta || VecInit(nonDeltaBits.map(_.valid)).asUInt.orR
   out.bits := withDeltas
 
   splitters.foreach(_.out.ready := out.ready)
