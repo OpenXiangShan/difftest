@@ -312,6 +312,17 @@ void fpga_init() {
   }
 #endif
 
+  if (args.enable_diff && !args.snapshot_path) {
+    uint32_t ref_mem_start = uptime();
+    for (int i = 0; i < NUM_CORES; ++i) {
+      difftest[i]->pre_init_ref_mem();
+    }
+    printf("[fpga-host] REF mem pre-init done, elapsed = %ums\n", uptime() - ref_mem_start);
+  }
+#ifdef CONFIG_DIFFTEST_PERFCNT
+  difftest_perfcnt_init();
+#endif // CONFIG_DIFFTEST_PERFCNT
+
   xdma_device->fpga_io(HOST_IO_RESET, false);
 }
 

@@ -190,6 +190,7 @@ public:
   FirstInstrCommitChecker(GetProbeFn get_probe, DiffState *state, RefProxy *proxy, GetRegsFn get_regs)
       : ProbeChecker<DifftestInstrCommit>(get_probe, state, proxy), get_regs(std::move(get_regs)) {}
 
+  static void init_ref_mem(RefProxy &proxy);
   static void init_ref(RefProxy &proxy, const DiffTestRegState &regs);
 
 private:

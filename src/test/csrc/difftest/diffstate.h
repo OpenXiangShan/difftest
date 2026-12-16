@@ -118,6 +118,7 @@ struct DiffStateValues {
   uint64_t cycle_count = 0;
   bool has_progress = false;
   bool has_commit = false;
+  bool has_ref_mem_init = false;
   uint64_t last_commit_cycle = 0;
   bool has_trap = false;
   uint64_t trap_code = 0;
