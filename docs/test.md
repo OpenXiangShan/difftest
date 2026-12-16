@@ -91,6 +91,21 @@ Key runtime options:
 | `--dump-wave` | Dump waveform (from `-b` cycle; requires `EMU_TRACE`) |
 | `--wave-path=FILE` | Custom waveform output path |
 
+### EMU with GRHSIM
+
+Put the installed `grhsim` executable and a recent Clang with wide `_BitInt` support on `PATH`. From XiangShan, use the regular DPI-C configuration and a clean build directory when switching designs or simulators.
+
+```bash
+make emu GRHSIM=1 -j8
+./build/emu -i "$WORKLOAD" --diff "$REF_SO"
+```
+
+`make grhsim` is shorthand for the build. `make test-grhsim -j8` builds and runs the bundled MicroBench with NEMU. Set `WITH_DRAMSIM3=1` and export `DRAMSIM3_HOME` to use DRAMsim3.
+
+`make emu-mk GRHSIM=1` stops after C++ generation. DiffTest passes `build/rtl/SimTop.fir`, its common Verilog files, generated include directory and simulation defines to one `grhsim` invocation. Add external SV files, directories or file lists with `RTL_INCLUDE`. The emitted Makefile builds the model archive under `build/grhsim-compile/model`. To reuse a model generated separately, set `GRHSIM_MODEL_DIR` to its absolute directory and provide the matching DiffTest generated sources.
+
+The adapter currently drives one clock. Waveform capture, snapshots, structural coverage and multithreaded simulation are unsupported.
+
 ### 2.2 simv (VCS Top with Verilator Backend)
 
 Uses the VCS-style testbench interface with Verilator as the simulation engine.
