@@ -418,13 +418,18 @@ void overwrite_ram(const char *gcpt_restore, uint64_t overwrite_nbytes) {
 
 void copy_ram(uint64_t copy_ram_offset) {
   uint64_t n_word = (copy_ram_offset + sizeof(uint64_t) - 1) / sizeof(uint64_t);
+  uint64_t copied_end = 0;
   for (uint64_t src = 0; src < n_word; src++) {
     uint64_t dest = n_word + src;
     assert(simMemory->in_range_u64(src) && simMemory->in_range_u64(dest));
     auto src_val = simMemory->at(src);
     if (src_val != 0) {
       simMemory->at(dest) = src_val;
+      copied_end = (dest + 1) * sizeof(uint64_t);
     }
+  }
+  if (auto *mem = dynamic_cast<MmapMemory *>(simMemory)) {
+    mem->include_copied_bytes(copied_end);
   }
   Info("Copying the RAM contents to 0x%lx.\n", copy_ram_offset);
 }

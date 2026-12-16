@@ -19,6 +19,7 @@
 
 #include "common.h"
 #include "input.h"
+#include <algorithm>
 #include <fstream>
 #include <functional>
 #include <iostream>
@@ -77,6 +78,7 @@ public:
 class MmapMemory : public SimMemory {
 private:
   uint64_t *ram;
+  uint64_t copied_end = 0;
   uint64_t img_size;
   bool clone_full_mem;
 
@@ -85,8 +87,11 @@ public:
   virtual ~MmapMemory();
   void load_image(const char *image, MemoryWriteMode raw_mode);
   uint64_t pad_img_size(uint64_t align);
+  void include_copied_bytes(uint64_t end) {
+    copied_end = std::max(copied_end, end);
+  }
   void clone(std::function<void(void *, size_t)> func, bool skip_zero = false) {
-    size_t n_bytes = (skip_zero && !clone_full_mem) ? img_size : get_size();
+    size_t n_bytes = (skip_zero && !clone_full_mem) ? std::max(img_size, copied_end) : get_size();
     func(ram, n_bytes);
   }
   uint64_t &at(uint64_t index) {
