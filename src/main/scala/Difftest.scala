@@ -660,6 +660,7 @@ object DifftestModule {
   private val nameExcludes = ListBuffer.empty[String]
   private val cmdConfigs = ListBuffer.empty[String]
   private val extraCppMacros = scala.collection.mutable.LinkedHashSet.empty[String]
+  private val extraVMacros = scala.collection.mutable.LinkedHashSet.empty[String]
 
   def isFPGA: Boolean = Gateway.isFPGA
 
@@ -717,6 +718,10 @@ object DifftestModule {
 
   def addCppMacro(name: String, value: BigInt): Unit = {
     extraCppMacros += s"$name $value"
+  }
+
+  def addVMacro(name: String, value: BigInt): Unit = {
+    extraVMacros += s"$name $value"
   }
 
   def collect(cpu: String): GatewayResult = {
@@ -979,7 +984,7 @@ object DifftestModule {
   }
   def generateVerilogHeader(cpu: String, macros: Seq[String]): Unit = {
     val difftestV = ListBuffer.empty[String]
-    macros.foreach(m => difftestV += s"`define $m")
+    (macros ++ extraVMacros.toSeq).distinct.foreach(m => difftestV += s"`define $m")
     val cpu_s = cpu.replace("-", "_").replace(" ", "").toUpperCase
     difftestV += s"`define CPU_$cpu_s"
     FileControl.write(difftestV, "DifftestMacros.svh")

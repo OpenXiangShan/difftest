@@ -28,13 +28,19 @@ object H2CAXIs2MemState extends ChiselEnum {
   val sIdle, sReadPayload, sAddr, sData, sResp, sDone = Value
 }
 
-class AsyncClockFIFO[T <: Data](gen: T, depth: Int, bankWidth: Int = 0) extends Module {
+class AsyncClockFIFO[T <: Data](
+  gen: T,
+  depth: Int,
+  bankWidth: Int = 0,
+  splitEnqReset: Boolean = false,
+) extends Module {
   require(isPow2(depth), s"AsyncClockFIFO depth must be power-of-two, got $depth")
   require(depth >= 4, s"AsyncClockFIFO depth must be at least 4, got $depth")
   require(bankWidth >= 0, s"AsyncClockFIFO bankWidth must be non-negative, got $bankWidth")
 
   val io = IO(new Bundle {
     val enqClock = Input(Clock())
+    val enqReset = Option.when(splitEnqReset)(Input(AsyncReset()))
     val enq = Flipped(Decoupled(gen))
     val deq = Decoupled(gen)
   })
@@ -86,15 +92,20 @@ class AsyncClockFIFO[T <: Data](gen: T, depth: Int, bankWidth: Int = 0) extends 
 
   private val rdPtrBin = RegInit(0.U(ptrWidth.W))
   private val rdPtrGray = RegInit(0.U(ptrWidth.W))
+  private val enqReset: Reset = io.enqReset.getOrElse(reset)
+  private val enqResetActive: Bool = io.enqReset.map(_.asBool).getOrElse(false.B)
 
-  private val (wrPtrBin, wrPtrGray) = withClockAndReset(io.enqClock, reset) {
+  private val (wrPtrBin, wrPtrGray) = withClockAndReset(io.enqClock, enqReset) {
     val bin = RegInit(0.U(ptrWidth.W))
     val gray = RegInit(0.U(ptrWidth.W))
     (bin, gray)
   }
 
-  private val wrPtrGraySync = RegNext(RegNext(wrPtrGray, 0.U), 0.U)
-  private val empty = wrPtrGraySync === rdPtrGray
+  private val wrPtrGraySync_0 = RegInit(0.U(ptrWidth.W))
+  private val wrPtrGraySync_1 = RegInit(0.U(ptrWidth.W))
+  wrPtrGraySync_0 := wrPtrGray
+  wrPtrGraySync_1 := wrPtrGraySync_0
+  private val empty = wrPtrGraySync_1 === rdPtrGray
 
   io.deq.valid := !empty
   io.deq.bits := readMem(rdPtrBin(idxWidth - 1, 0))
@@ -104,16 +115,19 @@ class AsyncClockFIFO[T <: Data](gen: T, depth: Int, bankWidth: Int = 0) extends 
     rdPtrGray := binToGray(next)
   }
 
-  withClockAndReset(io.enqClock, reset) {
-    val rdPtrGraySync = RegNext(RegNext(rdPtrGray, 0.U), 0.U)
+  withClockAndReset(io.enqClock, enqReset) {
+    val rdPtrGraySync_0 = RegInit(0.U(ptrWidth.W))
+    val rdPtrGraySync_1 = RegInit(0.U(ptrWidth.W))
+    rdPtrGraySync_0 := rdPtrGray
+    rdPtrGraySync_1 := rdPtrGraySync_0
     val wrPtrBinNext = wrPtrBin + 1.U
     val wrPtrGrayNext = binToGray(wrPtrBinNext)
     val full = wrPtrGrayNext === Cat(
-      ~rdPtrGraySync(ptrWidth - 1, ptrWidth - 2),
-      rdPtrGraySync(ptrWidth - 3, 0),
+      ~rdPtrGraySync_1(ptrWidth - 1, ptrWidth - 2),
+      rdPtrGraySync_1(ptrWidth - 3, 0),
     )
 
-    io.enq.ready := !full
+    io.enq.ready := !full && !enqResetActive
     when(io.enq.fire) {
       writeMem(wrPtrBin(idxWidth - 1, 0), io.enq.bits)
       wrPtrBin := wrPtrBinNext
@@ -156,15 +170,29 @@ class H2CAXIs2Mem(
   private val burstWidth = log2Ceil(chunksPerAxis + 1).max(1)
   private val beatBytes = dataWidth / 8
 
-  private val fifo = Module(new AsyncClockFIFO(new AXI4StreamBundle(axisWidth), fifoDepth))
-  private val enableSync = withClockAndReset(io.pcie_clock, reset) {
-    RegNext(RegNext(io.enable, false.B), false.B)
+  private val pcieReset = withClockAndReset(io.pcie_clock, reset.asAsyncReset) {
+    val pcieResetSync_0 = RegInit(true.B)
+    val pcieResetSync_1 = RegInit(true.B)
+    val pcieResetSync_2 = RegInit(true.B)
+    pcieResetSync_0 := false.B
+    pcieResetSync_1 := pcieResetSync_0
+    pcieResetSync_2 := pcieResetSync_1
+    pcieResetSync_2
+  }
+  private val fifo = Module(new AsyncClockFIFO(new AXI4StreamBundle(axisWidth), fifoDepth, splitEnqReset = true))
+  private val enableSync = withClockAndReset(io.pcie_clock, pcieReset.asAsyncReset) {
+    val enableSync_0 = RegInit(false.B)
+    val enableSync_1 = RegInit(false.B)
+    enableSync_0 := io.enable
+    enableSync_1 := enableSync_0
+    enableSync_1
   }
 
   fifo.io.enqClock := io.pcie_clock
-  fifo.io.enq.valid := io.axis.valid && enableSync
+  fifo.io.enqReset.get := pcieReset.asAsyncReset
+  fifo.io.enq.valid := io.axis.valid && enableSync && !pcieReset
   fifo.io.enq.bits := io.axis.bits
-  io.axis.ready := fifo.io.enq.ready && enableSync
+  io.axis.ready := fifo.io.enq.ready && enableSync && !pcieReset
 
   private val state = RegInit(sIdle)
   private val addr = RegInit(baseAddr.U(addrWidth.W))
@@ -199,15 +227,12 @@ class H2CAXIs2Mem(
   when(!io.enable) {
     state := sIdle
     addr := baseAddr.U(addrWidth.W)
-    beatsLeft := (io.sizeMB << (20 - log2Ceil(beatBytes))).asUInt
   }.otherwise {
     switch(state) {
       is(sIdle) {
-        when(beatsLeft === 0.U) {
-          state := sDone
-        }.elsewhen(fifo.io.deq.valid) {
-          state := sReadPayload
-        }
+        addr := baseAddr.U(addrWidth.W)
+        beatsLeft := (io.sizeMB << (20 - log2Ceil(beatBytes))).asUInt
+        state := Mux(io.sizeMB === 0.U, sDone, sReadPayload)
       }
       is(sReadPayload) {
         when(fifo.io.deq.fire) {
@@ -249,35 +274,56 @@ class H2CAXIs2Mem(
   }
 }
 
-private[fpga] class StableUIntCDC(width: Int) extends Module {
+private[difftest] class StableUIntCDC(width: Int, splitReset: Boolean = false) extends Module {
   require(width > 0, s"CDC width must be positive, got $width")
 
   val io = IO(new Bundle {
     val destinationClock = Input(Clock())
+    val destinationReset = Option.when(splitReset)(Input(AsyncReset()))
     val in = Input(UInt(width.W))
     val out = Output(UInt(width.W))
   })
 
-  private val sourceValue = RegInit(0.U(width.W))
-  private val request = RegInit(false.B)
+  private val sourceReset: Reset = if (splitReset) reset.asAsyncReset else reset
+  private val destinationReset: Reset = io.destinationReset.getOrElse(reset)
+
   private val acknowledge = Wire(Bool())
-  private val acknowledgeSync = RegNext(RegNext(acknowledge, false.B), false.B)
-  when(request === acknowledgeSync && io.in =/= sourceValue) {
-    sourceValue := io.in
-    request := ~request
+  private val sourceValue = withReset(sourceReset)(RegInit(0.U(width.W))).suggestName("sourceValue")
+  private val request = withReset(sourceReset)(RegInit(false.B)).suggestName("request")
+  withReset(sourceReset) {
+    val ackSync_0 = RegInit(false.B).suggestName("ackSync_0")
+    val ackSync_1 = RegInit(false.B).suggestName("ackSync_1")
+    val ackSync_2 = RegInit(false.B).suggestName("ackSync_2")
+    ackSync_0 := acknowledge
+    ackSync_1 := ackSync_0
+    ackSync_2 := ackSync_1
+    when(request === ackSync_2 && io.in =/= sourceValue) {
+      sourceValue := io.in
+      request := ~request
+    }
   }
 
   // The source value remains stable until the request has crossed and returned.
-  io.out := withClockAndReset(io.destinationClock, reset) {
-    val requestSync = RegNext(RegNext(request, false.B), false.B)
-    val requestSeen = RegInit(false.B)
-    val value = RegInit(0.U(width.W))
-    when(requestSync =/= requestSeen) {
-      value := sourceValue
-      requestSeen := requestSync
+  // Use a 3-stage synchronizer plus one settle cycle before capturing sourceValue.
+  withClockAndReset(io.destinationClock, destinationReset) {
+    val reqSync_0 = RegInit(false.B).suggestName("reqSync_0")
+    val reqSync_1 = RegInit(false.B).suggestName("reqSync_1")
+    val reqSync_2 = RegInit(false.B).suggestName("reqSync_2")
+    reqSync_0 := request
+    reqSync_1 := reqSync_0
+    reqSync_2 := reqSync_1
+    val reqSeen = RegInit(false.B).suggestName("reqSeen")
+    val reqArmed = RegInit(false.B).suggestName("reqArmed")
+    val destValue = RegInit(0.U(width.W)).suggestName("destValue")
+    when(reqArmed) {
+      destValue := sourceValue
+      reqSeen := reqSync_2
+      reqArmed := false.B
+    }.elsewhen(reqSync_2 =/= reqSeen) {
+      reqArmed := true.B
     }
-    acknowledge := requestSeen
-    value
+    acknowledge := reqSeen
+    io.out := destValue
   }
 }
 
@@ -285,6 +331,7 @@ class DifftestMemCtrl(
   axiType: AXI4Bundle,
   hostAxisWidth: Int,
   baseAddr: BigInt,
+  splitClock: Boolean = false,
 ) extends Module {
   private val addrWidth = axiType.addrWidth
   private val dataWidth = axiType.dataWidth
@@ -328,20 +375,25 @@ class DifftestMemCtrl(
   private val memSrcCPU = io.ctrl.memCPU && !memSrcInit && !memSrcH2C
   private val memInitAxi = Wire(new AXI4Bundle(addrWidth, dataWidth, idWidth, userWidth))
   private val h2c = Module(new H2CAXIs2Mem(hostAxisWidth, addrWidth, dataWidth, idWidth, userWidth, baseAddr))
-  private val cpuDelayConfig = Module(new StableUIntCDC(32))
-  cpuDelayConfig.io.destinationClock := io.cpu_clock
-  cpuDelayConfig.io.in := io.ctrl.cpuAXIDelay
+  private val cpuDelayCycles =
+    if (splitClock) io.ctrl.cpuAXIDelay
+    else {
+      val cpuDelayConfig = Module(new StableUIntCDC(32))
+      cpuDelayConfig.io.destinationClock := io.cpu_clock
+      cpuDelayConfig.io.in := io.ctrl.cpuAXIDelay
+      cpuDelayConfig.io.out
+    }
   // The CPU clock can be gated independently, so delay state must follow the AXI channel clock.
   private val cpuDelay = withClockAndReset(io.cpu_clock, reset) {
     Module(new AXI4DynamicDelayer(axiType))
   }
 
   h2c.io.pcie_clock := io.pcie_clock
-  h2c.io.enable := io.ctrl.memH2C
+  h2c.io.enable := memSrcH2C
   h2c.io.sizeMB := io.ctrl.h2cSizeMB
   h2c.io.axis <> io.h2c
   cpuDelay.io.enable := memSrcCPU
-  cpuDelay.io.delayCycles := cpuDelayConfig.io.out
+  cpuDelay.io.delayCycles := cpuDelayCycles
   cpuDelay.io.in.aw <> io.cpu.aw
   cpuDelay.io.in.w <> io.cpu.w
   cpuDelay.io.in.ar <> io.cpu.ar
@@ -351,14 +403,8 @@ class DifftestMemCtrl(
     io.cpu.b <> Queue(cpuDelay.io.in.b, entries = 2, pipe = false, flow = false)
   }
 
-  io.ctrl.memStatus := MuxCase(
-    0.U(2.W),
-    Seq(
-      (io.ctrl.memInit && initRangeError) -> 3.U(2.W),
-      (io.ctrl.memInit && memDone) -> 2.U(2.W),
-      (io.ctrl.memH2C && h2c.io.done) -> 2.U(2.W),
-    ),
-  )
+  io.ctrl.memInitStatus := Mux(io.ctrl.memInit, Mux(initRangeError, 3.U, Mux(memDone, 2.U, 0.U)), 0.U)
+  io.ctrl.memH2CStatus := Mux(memSrcH2C && h2c.io.done, 2.U, 0.U)
 
   memInitAxi.aw.valid := state === sAddr
   memInitAxi.aw.bits := 0.U.asTypeOf(memInitAxi.aw.bits)
