@@ -18,7 +18,6 @@
 #include "common.h"
 #include "compress.h"
 #include "elfloader.h"
-#include <cerrno>
 #include <cstring>
 #ifdef __linux__
 #include <fcntl.h>
@@ -318,7 +317,7 @@ bool MmapMemory::enable_cow() {
 #endif
 }
 
-bool MmapMemory::seal_cow() {
+void MmapMemory::seal_cow() {
 #ifdef __linux__
   if (munmap(ram, memory_size) != 0) {
     perror("unmap COW RAM backing");
@@ -329,10 +328,6 @@ bool MmapMemory::seal_cow() {
     exit(1);
   }
   ram = (uint64_t *)create_cow_branch();
-  Info("Initial RAM sealed; DUT, Golden Memory and REF use private COW branches\n");
-  return true;
-#else
-  return false;
 #endif
 }
 

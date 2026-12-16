@@ -277,11 +277,6 @@ public:
 
   ref_state_t state;
 
-private:
-  void *cow_memory = nullptr;
-  size_t cow_memory_size = 0;
-
-public:
   inline uint64_t *arch_reg(uint8_t src, bool is_fp = false) {
     return
 #ifdef CONFIG_DIFFTEST_ARCHFPREGSTATE
@@ -582,6 +577,8 @@ public:
 
 private:
   RefProxyConfig config;
+  void *cow_memory = nullptr;
+  size_t cow_memory_size = 0;
 
   inline void sync_config() {
     update_config(&config);

@@ -90,7 +90,7 @@ public:
   virtual ~MmapMemory();
   void load_image(const char *image, MemoryWriteMode raw_mode);
   bool enable_cow();
-  bool seal_cow();
+  void seal_cow();
   void *create_cow_branch() override;
   uint64_t pad_img_size(uint64_t align);
   void clone(std::function<void(void *, size_t)> func, bool skip_zero = false) {
