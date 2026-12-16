@@ -27,16 +27,24 @@ void FirstInstrCommitChecker::clear_valid(DifftestInstrCommit &probe) {
   state->has_commit = true;
 }
 
-void FirstInstrCommitChecker::init_ref(RefProxy &proxy, const DiffTestRegState &regs) {
+void FirstInstrCommitChecker::init_ref_mem(RefProxy &proxy) {
   proxy.flash_init((const uint8_t *)flash_dev.base, flash_dev.img_size, flash_dev.img_path);
   simMemory->clone_on_demand(
       [&proxy](uint64_t offset, void *src, size_t n) { proxy.mem_init(PMEM_BASE + offset, src, n, DUT_TO_REF); }, true);
+}
+
+void FirstInstrCommitChecker::init_ref(RefProxy &proxy, const DiffTestRegState &regs) {
+  init_ref_mem(proxy);
   proxy.regcpy(&regs, FIRST_INST_ADDRESS);
 }
 
 int FirstInstrCommitChecker::check(const DifftestInstrCommit &probe) {
   Info("The first instruction of core %d has commited. Difftest enabled. \n", state->coreid);
-  init_ref(*proxy, get_regs());
+  if (!state->has_ref_mem_init) {
+    init_ref_mem(*proxy);
+    state->has_ref_mem_init = true;
+  }
+  proxy->regcpy(&get_regs(), FIRST_INST_ADDRESS);
   // Do not reconfig simulator 'proxy->update_config(&nemu_config)' here:
   // If this is main sim thread, simulator has its own initial config
   // If this process is checkpoint wakeuped, simulator's config has already been updated,

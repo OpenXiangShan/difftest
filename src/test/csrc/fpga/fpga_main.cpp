@@ -312,6 +312,17 @@ void fpga_init() {
   }
 #endif
 
+  if (args.enable_diff && !args.snapshot_path) {
+    uint32_t ref_mem_start = uptime();
+    for (int i = 0; i < NUM_CORES; ++i) {
+      difftest[i]->pre_init_ref_mem();
+    }
+    printf("[fpga-host] REF mem pre-init done, elapsed = %ums\n", uptime() - ref_mem_start);
+  }
+#ifdef CONFIG_DIFFTEST_PERFCNT
+  difftest_perfcnt_init();
+#endif // CONFIG_DIFFTEST_PERFCNT
+
   xdma_device->fpga_io(HOST_IO_RESET, false);
 }
 
@@ -325,6 +336,28 @@ void fpga_finish() {
   }
 #endif
 
+  // Report performance counters before transport teardown (e.g. gbus_finalize()
+  // can block several seconds closing the daemon session after the DUT traps).
+#ifdef CONFIG_DIFFTEST_PERFCNT
+  if (signal_num == 0) {
+    auto *trap = difftest[0]->get_trap_event();
+#ifdef CONFIG_DIFFTEST_FAST_REF
+    if (args.enable_diff && args.ref_mode == RefMode::FAST) {
+      difftest_perfcnt_finish(trap->cycleCnt, trap->instrCnt, "FAST");
+    }
+#ifdef CONFIG_DIFFTEST_FORK_REF
+    else if (args.enable_diff && args.ref_mode == RefMode::FORK) {
+      // FAST and SLOW PerfCnt are already reported by leader/checker processes.
+    }
+#endif
+    else
+#endif
+    {
+      difftest_perfcnt_finish(trap->cycleCnt, trap->instrCnt);
+    }
+  }
+#endif // CONFIG_DIFFTEST_PERFCNT
+
   // Disable the DiffTest link after receiver/worker threads stop, before
   // transport teardown and any ILA upload.
   xdma_device->fpga_io(HOST_IO_LINK_ENABLE, false);
@@ -333,23 +366,7 @@ void fpga_finish() {
   if (args.refdrive_trace_name)
     difftest_refdrive_trace_finish();
   if (signal_num == 0) {
-    bool report_perfcnt = true;
-#ifdef CONFIG_DIFFTEST_FAST_REF
-    if (args.enable_diff && args.ref_mode == RefMode::FAST) {
-      report_perfcnt = false;
-#ifdef CONFIG_DIFFTEST_PERFCNT
-      {
-        auto *trap = difftest[0]->get_trap_event();
-        difftest_perfcnt_finish(trap->cycleCnt, trap->instrCnt, "FAST");
-      }
-#endif
-    }
-#ifdef CONFIG_DIFFTEST_FORK_REF
-    if (args.enable_diff && args.ref_mode == RefMode::FORK)
-      report_perfcnt = false;
-#endif
-#endif
-    difftest_finish(report_perfcnt);
+    difftest_finish(false);
     goldenmem_finish();
     finish_device();
   }

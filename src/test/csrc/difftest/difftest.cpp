@@ -349,6 +349,13 @@ Difftest::~Difftest() {
 #endif // CONFIG_DIFFTEST_REPLAY
 }
 
+void Difftest::pre_init_ref_mem() {
+  if (proxy && !state->has_ref_mem_init) {
+    FirstInstrCommitChecker::init_ref_mem(*proxy);
+    state->has_ref_mem_init = true;
+  }
+}
+
 void Difftest::init_checkers() {
   checkers.push_back(new TimeoutChecker([this]() -> DifftestTrapEvent & { return dut->trap; }, state, proxy));
 

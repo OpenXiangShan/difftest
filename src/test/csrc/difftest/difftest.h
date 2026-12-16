@@ -177,6 +177,7 @@ public:
   void set_has_commit() {
     state->has_commit = true;
   }
+  void pre_init_ref_mem();
 
 protected:
   DiffState *state = NULL;
