@@ -36,7 +36,7 @@ static void wake(int) {}
 static std::atomic<bool> stopping{false};
 
 struct RelayConfig {
-  bool compress = false;
+  bool compress = true;
   bool force_raw = false;
   int level = 5;
   size_t batch_read = 64;
@@ -79,89 +79,9 @@ static bool unblock_sigusr1() {
   return pthread_sigmask(SIG_UNBLOCK, &set, nullptr) == 0;
 }
 
-static void stream_v1(int sock, int device, size_t packet, bool compress) {
-  std::mutex mutex;
-  std::condition_variable ready;
-  std::vector<char> queued;
-  uint32_t error = 0;
-  bool ended = false;
-  std::atomic<bool> stop{false}, done{false};
-  std::thread reader([&] {
-    unblock_sigusr1();
-    void *allocation = nullptr;
-    int status = posix_memalign(&allocation, 4096, packet);
-    if (status) {
-      std::lock_guard<std::mutex> lock(mutex);
-      error = status;
-      ended = true;
-      done = true;
-      ready.notify_all();
-      return;
-    }
-    while (!stop && !stopping && !interrupted) {
-      ssize_t n = read(device, allocation, packet);
-      if (n < 0 && errno == EINTR)
-        continue;
-      int device_error = n < 0 ? errno : 0;
-      std::unique_lock<std::mutex> lock(mutex);
-      ready.wait(lock, [&] { return stop || queued.size() + packet <= 1024 * 1024; });
-      if (stop)
-        break;
-      if (n <= 0) {
-        error = device_error;
-        ended = n == 0 || device_error != ETIMEDOUT;
-        ready.notify_all();
-        if (ended)
-          break;
-        ready.wait(lock, [&] { return stop || !error; });
-      } else {
-        queued.insert(queued.end(), static_cast<char *>(allocation), static_cast<char *>(allocation) + n);
-        ready.notify_all();
-      }
-    }
-    free(allocation);
-    done = true;
-    ready.notify_all();
-  });
-  while (!interrupted && !stopping) {
-    std::vector<char> batch;
-    uint32_t event_error;
-    bool eof;
-    {
-      std::unique_lock<std::mutex> lock(mutex);
-      ready.wait_for(lock, std::chrono::milliseconds(1), [&] { return queued.size() >= 65536 || error || ended; });
-      size_t count = std::min<size_t>(queued.size(), 65536);
-      batch.assign(queued.begin(), queued.begin() + count);
-      queued.erase(queued.begin(), queued.begin() + count);
-      event_error = batch.empty() ? error : 0;
-      if (batch.empty())
-        error = 0;
-      eof = ended && batch.empty();
-      ready.notify_all();
-    }
-    pollfd p{sock, POLLIN, 0};
-    if (poll(&p, 1, 0) > 0)
-      break;
-    if ((!batch.empty() || event_error || eof) && !block(sock, batch.data(), batch.size(), compress, event_error))
-      break;
-    if (eof)
-      break;
-  }
-  {
-    std::lock_guard<std::mutex> lock(mutex);
-    stop = true;
-  }
-  ready.notify_all();
-  while (!done) {
-    pthread_kill(reader.native_handle(), SIGUSR1);
-    std::this_thread::sleep_for(std::chrono::milliseconds(1));
-  }
-  reader.join();
-  shutdown(sock, SHUT_WR);
-}
-
-static void stream_v2(int sock, int device, size_t packet, const RelayConfig &cfg) {
+static void stream_c2h(int sock, int device, const PacketLayout &layout, const RelayConfig &cfg) {
   tune_socket(sock, false);
+  const size_t packet = layout.packet_bytes();
   const size_t batch_pkts = std::max<size_t>(1, std::min<size_t>(cfg.batch_read, MAX_BLOCK / packet));
   const size_t read_bytes = batch_pkts * packet;
   const size_t max_slab_pkts = std::max<size_t>(1, MAX_BLOCK / packet);
@@ -350,10 +270,10 @@ static void stream_v2(int sock, int device, size_t packet, const RelayConfig &cf
       total_raw_bytes.fetch_add(chunk_sz, std::memory_order_relaxed);
       bool encoded = false;
 #ifndef NO_ZSTD_COMPRESSION
-      if (cfg.compress && !cfg.force_raw && cctx && packet == 768 && (chunk_sz % 768) == 0) {
+      if (cfg.compress && !cfg.force_raw && cctx && layout.supports_mask32() && (chunk_sz % packet) == 0) {
         std::vector<uint8_t> out;
         uint8_t first_idx = 0;
-        if (encode_mask32_slab(ptr, static_cast<uint32_t>(chunk_sz / 768), cctx, out, first_idx)) {
+        if (encode_mask32_slab(ptr, static_cast<uint32_t>(chunk_sz / packet), layout, cctx, out, first_idx)) {
           frames_mask.fetch_add(1, std::memory_order_relaxed);
           total_wire_bytes.fetch_add(12 + out.size(), std::memory_order_relaxed);
           push_wire(FRAME_MASK32, first_idx, std::move(out));
@@ -522,19 +442,13 @@ static void stream_v2(int sock, int device, size_t packet, const RelayConfig &cf
           static_cast<unsigned long long>(frames_mask.load()), static_cast<unsigned long long>(frames_raw.load()));
 }
 
-static void stream(int sock, int device, size_t packet, RelayConfig cfg) {
+static void stream(int sock, int device, PacketLayout layout, RelayConfig cfg) {
   uint32_t start = 0;
-  if (!get(sock, start)) {
+  if (!get(sock, start) || start != STREAM_START) {
     shutdown(sock, SHUT_RDWR);
     return;
   }
-  if (start == STREAM_START_V1) {
-    stream_v1(sock, device, packet, cfg.compress);
-  } else if (start == STREAM_START_V2) {
-    stream_v2(sock, device, packet, cfg);
-  } else {
-    shutdown(sock, SHUT_RDWR);
-  }
+  stream_c2h(sock, device, layout, cfg);
 }
 
 int main(int argc, char **argv) {
@@ -547,12 +461,16 @@ int main(int argc, char **argv) {
       cfg.compress = true;
       continue;
     }
+    if (arg == "--no-zstd") {
+      cfg.compress = false;
+      continue;
+    }
     if (arg == "--raw") {
       cfg.force_raw = true;
       continue;
     }
     if (arg == "--help") {
-      puts("fpga-xdma-relay --connect IPv4 --port N --token-file PATH [--zstd] [--raw] "
+      puts("fpga-xdma-relay --connect IPv4 --port N --token-file PATH [--no-zstd] [--raw] "
            "[--level N] [--batch-read N] [--slab-pkts N] [--connect-timeout SECONDS] [--device-prefix PATH]");
       return 0;
     }
@@ -612,8 +530,10 @@ int main(int argc, char **argv) {
     tune_socket(control, true);
     require(authenticate(control, token, false), "relay authenticate control");
     uint32_t channels, packet;
-    require(get(control, channels) && get(control, packet) && channels && channels <= 16 && packet &&
-                packet <= MAX_PACKET,
+    PacketLayout layout{};
+    require(get(control, channels) && get(control, packet) && get(control, layout.packge_num) &&
+                get(control, layout.batch_bytes) && get(control, layout.entry_bytes) && channels && channels <= 16 &&
+                layout.valid() && packet == layout.packet_bytes(),
             "relay profile");
     std::string device_prefix = prefix;
     user = open((device_prefix + "_user").c_str(), O_RDWR | O_SYNC | O_CLOEXEC);
@@ -630,7 +550,7 @@ int main(int argc, char **argv) {
     for (int fd: sockets)
       socket_timeout(fd);
     for (unsigned i = 0; i < channels; ++i)
-      workers.emplace_back(stream, sockets[i], devices[i], packet, cfg);
+      workers.emplace_back(stream, sockets[i], devices[i], layout, cfg);
     while (!interrupted) {
       pollfd p{control, POLLIN, 0};
       if (poll(&p, 1, 100) <= 0)

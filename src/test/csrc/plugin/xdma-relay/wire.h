@@ -42,22 +42,44 @@ constexpr uint32_t MAX_BLOCK = 4 * 1024 * 1024;
 constexpr uint32_t MAX_PACKET = 1024 * 1024;
 constexpr uint32_t READ32 = 1, WRITE32 = 2, H2C = 3;
 
-// Stream protocol handshake words on C2H data socket:
-//   1 = legacy V1 block() framing
-//   2 = V2 self-contained MASK-COL / RAW framed stream (zero-schema, 100% generic)
-constexpr uint32_t STREAM_START_V1 = 1;
-constexpr uint32_t STREAM_START_V2 = 2;
-
-// V2 frame types
+// Stream handshake word and frame types on C2H data socket
+constexpr uint32_t STREAM_START = 2;
 constexpr uint32_t FRAME_EOF = 0;    // payload=0, aux=errno (0=EOF, ETIMEDOUT=idle, else terminal)
 constexpr uint32_t FRAME_RAW = 1;    // aux=0 -> raw payload, aux>0 -> ZSTD(raw) of length aux
 constexpr uint32_t FRAME_MASK32 = 2; // aux=first_pkt_idx (low 8b), self-contained MASK-COL slab
 
-constexpr uint32_t MAX_FRAME_PKTS = MAX_BLOCK / 768; // 5461 pkts (<= 4 MiB reconstructed)
 constexpr uint32_t MAX_WIRE_PAYLOAD = MAX_BLOCK + (MAX_BLOCK / 8) + 65536;
 constexpr uint8_t MASK32_MAX_BUCKETS = 127;
 constexpr uint8_t MASK32_FLAG_DMASK = 1;
 constexpr int MAX_ZSTD_WINDOW_LOG = 23; // 8 MiB explicit decoder window cap
+
+// Packet layout negotiated during control handshake from host-side DiffTest macros
+// (DMA_PACKGE_NUM, CONFIG_DIFFTEST_BATCH_BYTELEN, sizeof(DmaDiffPackge)).
+struct PacketLayout {
+  uint32_t packge_num = 0;
+  uint32_t batch_bytes = 0;
+  uint32_t entry_bytes = 0;
+
+  constexpr uint32_t packet_bytes() const {
+    return packge_num * entry_bytes;
+  }
+  constexpr uint32_t payload_bytes() const {
+    return packge_num * batch_bytes;
+  }
+  constexpr uint32_t padding_bytes() const {
+    return entry_bytes > batch_bytes + 1 ? entry_bytes - batch_bytes - 1 : 0;
+  }
+  constexpr bool valid() const {
+    return packge_num > 0 && batch_bytes > 0 && batch_bytes < MAX_PACKET && entry_bytes >= batch_bytes + 1 &&
+           entry_bytes <= MAX_PACKET && static_cast<uint64_t>(packge_num) * entry_bytes <= MAX_PACKET;
+  }
+  constexpr bool supports_mask32() const {
+    return valid() && (payload_bytes() % 32 == 0) && packet_bytes() <= MAX_BLOCK;
+  }
+  constexpr uint32_t max_frame_pkts() const {
+    return packet_bytes() > 0 ? MAX_BLOCK / packet_bytes() : 0;
+  }
+};
 
 inline void require(bool ok, const char *what) {
   if (!ok)
@@ -149,61 +171,7 @@ inline sockaddr_in endpoint(const char *ip, unsigned port) {
   return address;
 }
 
-// Legacy V1 block framing (kept for V1 fallback compatibility)
-inline bool block(int fd, const void *data, uint32_t size, bool compress, uint32_t error = 0) {
-  std::vector<char> encoded;
-#ifndef NO_ZSTD_COMPRESSION
-  if (compress && size) {
-    encoded.resize(ZSTD_compressBound(size));
-    size_t n = ZSTD_compress(encoded.data(), encoded.size(), data, size, 1);
-    if (ZSTD_isError(n)) {
-      errno = EIO;
-      return false;
-    }
-    if (n < size)
-      encoded.resize(n);
-    else
-      encoded.clear();
-  }
-#else
-  if (compress) {
-    errno = ENOTSUP;
-    return false;
-  }
-#endif
-  return put(fd, error) && put(fd, size) && put(fd, encoded.size()) &&
-         io(fd, encoded.empty() ? const_cast<void *>(data) : encoded.data(), encoded.empty() ? size : encoded.size(),
-            true);
-}
-
-inline bool block(int fd, std::vector<char> &data, uint32_t &error) {
-  uint32_t size, compressed;
-  if (!get(fd, error) || !get(fd, size) || !get(fd, compressed))
-    return false;
-  if (size > MAX_BLOCK || compressed > MAX_BLOCK + MAX_BLOCK / 128 + 1024 || (error && (size || compressed))) {
-    errno = EPROTO;
-    return false;
-  }
-  data.resize(size);
-  if (!compressed)
-    return io(fd, data.data(), size, false);
-#ifndef NO_ZSTD_COMPRESSION
-  std::vector<char> encoded(compressed);
-  if (!io(fd, encoded.data(), compressed, false))
-    return false;
-  size_t n = ZSTD_decompress(data.data(), size, encoded.data(), compressed);
-  if (ZSTD_isError(n) || n != size) {
-    errno = EPROTO;
-    return false;
-  }
-  return true;
-#else
-  errno = ENOTSUP;
-  return false;
-#endif
-}
-
-// V2 framed wire helpers
+// Framed wire helpers
 inline bool send_frame(int fd, uint32_t ftype, uint32_t aux, const void *payload, uint32_t payload_bytes) {
   uint32_t hdr[3] = {htonl(ftype), htonl(payload_bytes), htonl(aux)};
   if (!io(fd, hdr, sizeof(hdr), true))
@@ -226,29 +194,40 @@ inline bool recv_frame(int fd, uint32_t &ftype, uint32_t &aux, std::vector<uint8
   return plen == 0 || io(fd, payload.data(), plen, false);
 }
 
-// Canonical 768B FpgaPackgeHead layout: 8 * (1B idx + 64B diff + 31B zero pad), all 8 idx equal.
-inline bool check_768_canonical(const uint8_t *pkt, uint8_t expected_idx) {
-  if (pkt[0] != expected_idx)
-    return false;
-  static const uint8_t z31[31] = {0};
-  for (int b = 0; b < 8; ++b) {
-    const uint8_t *e = pkt + b * 96;
-    if (e[0] != expected_idx || memcmp(e + 65, z31, 31) != 0)
+// Canonical FpgaPackgeHead layout: packge_num * (1B idx + batch_bytes + zero padding), all idx equal.
+inline bool check_packet_canonical(const uint8_t *pkt, uint8_t expected_idx, const PacketLayout &layout) {
+  static const uint8_t zeros[64] = {0};
+  const uint32_t pad = layout.padding_bytes();
+  for (uint32_t b = 0; b < layout.packge_num; ++b) {
+    const uint8_t *e = pkt + static_cast<size_t>(b) * layout.entry_bytes;
+    if (e[0] != expected_idx)
       return false;
+    const uint8_t *p = e + 1 + layout.batch_bytes;
+    uint32_t rem = pad;
+    while (rem > 0) {
+      uint32_t step = std::min<uint32_t>(rem, sizeof(zeros));
+      if (memcmp(p, zeros, step) != 0)
+        return false;
+      p += step;
+      rem -= step;
+    }
   }
   return true;
 }
 
-inline void extract_768_to_512(const uint8_t *pkt, uint8_t *out_512) {
-  for (int b = 0; b < 8; ++b)
-    memcpy(out_512 + b * 64, pkt + b * 96 + 1, 64);
+inline void extract_packet_payload(const uint8_t *pkt, uint8_t *out_payload, const PacketLayout &layout) {
+  for (uint32_t b = 0; b < layout.packge_num; ++b)
+    memcpy(out_payload + static_cast<size_t>(b) * layout.batch_bytes,
+           pkt + static_cast<size_t>(b) * layout.entry_bytes + 1, layout.batch_bytes);
 }
 
-inline void pack_512_to_768(const uint8_t *in_512, uint8_t idx, uint8_t *pkt_768) {
-  memset(pkt_768, 0, 768);
-  for (int b = 0; b < 8; ++b) {
-    pkt_768[b * 96] = idx;
-    memcpy(pkt_768 + b * 96 + 1, in_512 + b * 64, 64);
+inline void pack_payload_to_packet(const uint8_t *in_payload, uint8_t idx, uint8_t *out_pkt,
+                                   const PacketLayout &layout) {
+  memset(out_pkt, 0, layout.packet_bytes());
+  for (uint32_t b = 0; b < layout.packge_num; ++b) {
+    uint8_t *e = out_pkt + static_cast<size_t>(b) * layout.entry_bytes;
+    e[0] = idx;
+    memcpy(e + 1, in_payload + static_cast<size_t>(b) * layout.batch_bytes, layout.batch_bytes);
   }
 }
 
@@ -303,18 +282,21 @@ inline bool zstd_oneshot_decompress_exact(ZSTD_DCtx *dctx, const uint8_t *in, si
 //    adaptively applying per-lane 1-byte delta whenever delta reduces byte magnitude.
 // 3. Stores rare chunks with trailing-zero trimming in a fallback tail.
 // 4. Compresses tags + data with 2 one-shot ZSTD calls -> 100% self-contained slab.
-inline bool encode_mask32_slab(const uint8_t *raw_pkts, uint32_t npkts, ZSTD_CCtx *cctx, std::vector<uint8_t> &out,
-                               uint8_t &first_idx_out) {
-  if (npkts == 0 || npkts > MAX_FRAME_PKTS)
+inline bool encode_mask32_slab(const uint8_t *raw_pkts, uint32_t npkts, const PacketLayout &layout, ZSTD_CCtx *cctx,
+                               std::vector<uint8_t> &out, uint8_t &first_idx_out) {
+  if (!layout.supports_mask32() || npkts == 0 || npkts > layout.max_frame_pkts())
     return false;
+  const size_t pkt_bytes = layout.packet_bytes();
+  const size_t pay_bytes = layout.payload_bytes();
+  const size_t chunks_per_pkt = pay_bytes / 32;
   first_idx_out = raw_pkts[0];
   for (uint32_t i = 0; i < npkts; ++i) {
     uint8_t expected = static_cast<uint8_t>(first_idx_out + i);
-    if (!check_768_canonical(raw_pkts + static_cast<size_t>(i) * 768, expected))
+    if (!check_packet_canonical(raw_pkts + static_cast<size_t>(i) * pkt_bytes, expected, layout))
       return false;
   }
 
-  const size_t nch = static_cast<size_t>(npkts) * 16;
+  const size_t nch = static_cast<size_t>(npkts) * chunks_per_pkt;
   std::vector<uint8_t> chunks(nch * 32);
   std::vector<uint32_t> masks(nch);
 
@@ -324,9 +306,10 @@ inline bool encode_mask32_slab(const uint8_t *raw_pkts, uint32_t npkts, ZSTD_CCt
   };
   std::array<HtEntry, 2048> ht{};
   for (uint32_t i = 0; i < npkts; ++i) {
-    extract_768_to_512(raw_pkts + static_cast<size_t>(i) * 768, chunks.data() + static_cast<size_t>(i) * 512);
-    for (int c = 0; c < 16; ++c) {
-      size_t idx = static_cast<size_t>(i) * 16 + c;
+    extract_packet_payload(raw_pkts + static_cast<size_t>(i) * pkt_bytes,
+                           chunks.data() + static_cast<size_t>(i) * pay_bytes, layout);
+    for (size_t c = 0; c < chunks_per_pkt; ++c) {
+      size_t idx = static_cast<size_t>(i) * chunks_per_pkt + c;
       uint32_t m = nonzero_mask32(chunks.data() + idx * 32);
       masks[idx] = m;
       if (m == 0)
@@ -489,11 +472,12 @@ inline bool encode_mask32_slab(const uint8_t *raw_pkts, uint32_t npkts, ZSTD_CCt
   return true;
 }
 
-// Decode FRAME_MASK32 into contiguous 64B DifftestBatch beats (512 B/pkt) when pack_768 == false,
-// or into canonical 768B FpgaPackgeHead packets (with sequence index first_idx + p) when pack_768 == true.
-inline bool decode_mask32_impl(const uint8_t *payload, size_t payload_bytes, uint8_t first_idx, ZSTD_DCtx *dctx,
-                               std::vector<uint8_t> &out, bool pack_768) {
-  if (payload_bytes < 20)
+// Decode FRAME_MASK32 into contiguous DifftestBatch beats when pack_packets == false,
+// or into canonical FpgaPackgeHead packets (with sequence index first_idx + p) when pack_packets == true.
+inline bool decode_mask32_impl(const uint8_t *payload, size_t payload_bytes, uint8_t first_idx,
+                               const PacketLayout &layout, ZSTD_DCtx *dctx, std::vector<uint8_t> &out,
+                               bool pack_packets) {
+  if (!layout.supports_mask32() || payload_bytes < 20)
     return false;
   uint32_t npkts = get_le32(payload + 0);
   uint8_t K = payload[4];
@@ -502,9 +486,12 @@ inline bool decode_mask32_impl(const uint8_t *payload, size_t payload_bytes, uin
   uint32_t data_uncomp_sz = get_le32(payload + 12);
   uint32_t data_comp_sz = get_le32(payload + 16);
   const bool has_dmask = (flags & MASK32_FLAG_DMASK) != 0;
-  if (npkts == 0 || npkts > MAX_FRAME_PKTS || K > MASK32_MAX_BUCKETS || (flags & ~MASK32_FLAG_DMASK) != 0)
+  if (npkts == 0 || npkts > layout.max_frame_pkts() || K > MASK32_MAX_BUCKETS || (flags & ~MASK32_FLAG_DMASK) != 0)
     return false;
-  const size_t nch = static_cast<size_t>(npkts) * 16;
+  const size_t pkt_bytes = layout.packet_bytes();
+  const size_t pay_bytes = layout.payload_bytes();
+  const size_t chunks_per_pkt = pay_bytes / 32;
+  const size_t nch = static_cast<size_t>(npkts) * chunks_per_pkt;
   if (data_uncomp_sz > nch * 32)
     return false;
   const size_t meta_bytes = 20 + static_cast<size_t>(K) * (has_dmask ? 8 : 4);
@@ -598,31 +585,32 @@ inline bool decode_mask32_impl(const uint8_t *payload, size_t payload_bytes, uin
         dst[__builtin_ctz(mm)] = base[static_cast<size_t>(col) * cnt + r];
     }
   };
-  if (pack_768) {
-    out.resize(static_cast<size_t>(npkts) * 768);
-    uint8_t p512[512];
+  if (pack_packets) {
+    out.resize(static_cast<size_t>(npkts) * pkt_bytes);
+    std::vector<uint8_t> pkt_pay(pay_bytes);
     for (uint32_t p = 0; p < npkts; ++p) {
-      memset(p512, 0, sizeof(p512));
-      for (int c = 0; c < 16; ++c)
-        scatter_chunk(tags[static_cast<size_t>(p) * 16 + c], p512 + c * 32);
-      pack_512_to_768(p512, static_cast<uint8_t>(first_idx + p), out.data() + static_cast<size_t>(p) * 768);
+      memset(pkt_pay.data(), 0, pay_bytes);
+      for (size_t c = 0; c < chunks_per_pkt; ++c)
+        scatter_chunk(tags[static_cast<size_t>(p) * chunks_per_pkt + c], pkt_pay.data() + c * 32);
+      pack_payload_to_packet(pkt_pay.data(), static_cast<uint8_t>(first_idx + p),
+                             out.data() + static_cast<size_t>(p) * pkt_bytes, layout);
     }
   } else {
-    out.assign(static_cast<size_t>(npkts) * 512, 0);
+    out.assign(static_cast<size_t>(npkts) * pay_bytes, 0);
     for (size_t i = 0; i < nch; ++i)
       scatter_chunk(tags[i], out.data() + i * 32);
   }
   return fb_pos == fb_expected;
 }
 
-inline bool decode_mask32_slab(const uint8_t *payload, size_t payload_bytes, uint8_t first_idx, ZSTD_DCtx *dctx,
-                               std::vector<uint8_t> &out_768) {
-  return decode_mask32_impl(payload, payload_bytes, first_idx, dctx, out_768, true);
+inline bool decode_mask32_slab(const uint8_t *payload, size_t payload_bytes, uint8_t first_idx,
+                               const PacketLayout &layout, ZSTD_DCtx *dctx, std::vector<uint8_t> &out_pkts) {
+  return decode_mask32_impl(payload, payload_bytes, first_idx, layout, dctx, out_pkts, true);
 }
 
-inline bool decode_mask32_to_beats(const uint8_t *payload, size_t payload_bytes, ZSTD_DCtx *dctx,
-                                   std::vector<uint8_t> &out_beats) {
-  return decode_mask32_impl(payload, payload_bytes, 0, dctx, out_beats, false);
+inline bool decode_mask32_to_beats(const uint8_t *payload, size_t payload_bytes, const PacketLayout &layout,
+                                   ZSTD_DCtx *dctx, std::vector<uint8_t> &out_beats) {
+  return decode_mask32_impl(payload, payload_bytes, 0, layout, dctx, out_beats, false);
 }
 #endif // NO_ZSTD_COMPRESSION
 } // namespace xdma_relay

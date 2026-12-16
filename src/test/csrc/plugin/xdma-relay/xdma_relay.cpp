@@ -15,11 +15,20 @@
 ***************************************************************************************/
 #include "xdma_relay.h"
 #include "wire.h"
+#include "xdma.h"
 #include <algorithm>
 #include <cstdlib>
 using namespace xdma_relay;
 
 namespace {
+constexpr PacketLayout HOST_LAYOUT{
+    DMA_PACKGE_NUM,
+    CONFIG_DIFFTEST_BATCH_BYTELEN,
+    static_cast<uint32_t>(sizeof(DmaDiffPackge)),
+};
+static_assert(HOST_LAYOUT.packet_bytes() == sizeof(FpgaPackgeHead), "FpgaPackgeHead layout mismatch");
+static_assert(HOST_LAYOUT.valid(), "invalid FpgaPackgeHead layout for relay");
+
 struct ChannelDecoder {
 #ifndef NO_ZSTD_COMPRESSION
   ZSTD_DCtx *dctx = nullptr;
@@ -58,7 +67,6 @@ struct XdmaRelayClient::Impl {
   std::vector<std::unique_ptr<ChannelDecoder>> decoders;
 };
 
-#ifndef NO_ZSTD_COMPRESSION
 static int handle_eof_frame(ChannelDecoder *dec, uint32_t aux, size_t payload_size) {
   if (payload_size != 0) {
     dec->fatal_err = EPROTO;
@@ -77,7 +85,6 @@ static int handle_eof_frame(ChannelDecoder *dec, uint32_t aux, size_t payload_si
   errno = dec->fatal_err;
   return -1;
 }
-#endif
 
 bool XdmaRelayClient::enabled() {
   return getenv("XDMA_RELAY_LISTEN") != nullptr;
@@ -105,7 +112,7 @@ size_t XdmaRelayClient::compressed_pool_bytes(size_t default_slots) {
       return p2;
     }
   }
-  size_t raw_bytes = default_slots * 768;
+  size_t raw_bytes = default_slots * sizeof(FpgaPackgeHead);
   size_t target = std::max<size_t>(16u << 20, raw_bytes / 12);
   size_t p2 = 16u << 20;
   while (p2 < target && p2 < (256u << 20))
@@ -152,7 +159,7 @@ bool XdmaRelaySlabDecoder::decode_to_beats(uint32_t frame_type, uint64_t aux, co
     return false;
   }
   if (frame_type == FRAME_MASK32) {
-    if (!decode_mask32_to_beats(payload, payload_bytes, impl->dctx, beats_out)) {
+    if (!decode_mask32_to_beats(payload, payload_bytes, HOST_LAYOUT, impl->dctx, beats_out)) {
       errno = EPROTO;
       return false;
     }
@@ -163,8 +170,9 @@ bool XdmaRelaySlabDecoder::decode_to_beats(uint32_t frame_type, uint64_t aux, co
     uint8_t expected_idx = static_cast<uint8_t>((aux >> 32) & 0xffu);
     const uint8_t *raw_ptr = payload;
     size_t raw_len = payload_bytes;
+    constexpr size_t pkt_bytes = sizeof(FpgaPackgeHead);
     if (raw_sz > 0) {
-      if (raw_sz > MAX_BLOCK || (raw_sz % 768) != 0) {
+      if (raw_sz > MAX_BLOCK || (raw_sz % pkt_bytes) != 0) {
         errno = EPROTO;
         return false;
       }
@@ -175,26 +183,33 @@ bool XdmaRelaySlabDecoder::decode_to_beats(uint32_t frame_type, uint64_t aux, co
       }
       raw_ptr = impl->raw_scratch.data();
       raw_len = raw_sz;
-    } else if ((raw_len % 768) != 0) {
+    } else if ((raw_len % pkt_bytes) != 0) {
       errno = EPROTO;
       return false;
     }
-    const size_t npkts = raw_len / 768;
+    const size_t npkts = raw_len / pkt_bytes;
     beats_out.clear();
-    beats_out.reserve(npkts * 512);
+    beats_out.reserve(npkts * HOST_LAYOUT.payload_bytes());
     for (size_t p = 0; p < npkts; ++p) {
-      const uint8_t *pkt = raw_ptr + p * 768;
+      const auto *pkt = reinterpret_cast<const FpgaPackgeHead *>(raw_ptr + p * pkt_bytes);
       const uint8_t want = static_cast<uint8_t>(expected_idx + p);
-      for (int b = 0; b < 8; ++b) {
-        const uint8_t *e = pkt + b * 96;
-        // Match dma_packet_is_padding(): padding[0]==1 is transport padding (discard), >1 is invalid.
-        if (e[0] != want || e[65] > 1) {
+      for (int b = 0; b < DMA_PACKGE_NUM; ++b) {
+        const DmaDiffPackge &entry = pkt->diff_packge[b];
+        if (entry.packge_idx != want) {
           beats_out.clear();
           errno = EPROTO;
           return false;
         }
-        if (e[65] == 0)
-          beats_out.insert(beats_out.end(), e + 1, e + 65);
+#if (DMA_PACKGE_PADDING > 0)
+        // Match dma_packet_is_padding(): padding[0]==1 is transport padding (discard), >1 is invalid.
+        if (entry.padding[0] > 1) {
+          beats_out.clear();
+          errno = EPROTO;
+          return false;
+        }
+        if (entry.padding[0] == 0)
+#endif
+          beats_out.insert(beats_out.end(), entry.diff_packge, entry.diff_packge + CONFIG_DIFFTEST_BATCH_BYTELEN);
       }
     }
     return true;
@@ -220,7 +235,7 @@ int XdmaRelayClient::read_raw_slab(unsigned channel, uint32_t &frame_type, uint6
 #else
   int fd = streams.at(channel);
   if (!started[channel]) {
-    if (!put(fd, STREAM_START_V2))
+    if (!put(fd, STREAM_START))
       return -1;
     started[channel] = true;
   }
@@ -240,19 +255,20 @@ int XdmaRelayClient::read_raw_slab(unsigned channel, uint32_t &frame_type, uint6
   dec->total_wire += 12 + payload.size();
   if (frame_type == FRAME_EOF)
     return handle_eof_frame(dec, aux, payload.size());
-  if (frame_type == FRAME_MASK32 && payload.size() >= 20) {
+  constexpr size_t pkt_bytes = sizeof(FpgaPackgeHead);
+  if (frame_type == FRAME_MASK32 && HOST_LAYOUT.supports_mask32() && payload.size() >= 20) {
     uint32_t npkts = get_le32(payload.data());
-    if (npkts >= 1 && npkts <= MAX_FRAME_PKTS && static_cast<uint8_t>(aux) == dec->expected_slab_idx) {
+    if (npkts >= 1 && npkts <= HOST_LAYOUT.max_frame_pkts() && static_cast<uint8_t>(aux) == dec->expected_slab_idx) {
       slab_aux = aux;
       dec->expected_slab_idx = static_cast<uint8_t>(dec->expected_slab_idx + npkts);
-      dec->total_raw += static_cast<uint64_t>(npkts) * 768;
+      dec->total_raw += static_cast<uint64_t>(npkts) * pkt_bytes;
       return 1;
     }
   } else if (frame_type == FRAME_RAW) {
     size_t raw_sz = (aux > 0) ? static_cast<size_t>(aux) : payload.size();
-    if (raw_sz > 0 && raw_sz <= MAX_BLOCK && (raw_sz % 768) == 0) {
+    if (raw_sz > 0 && raw_sz <= MAX_BLOCK && (raw_sz % pkt_bytes) == 0) {
       slab_aux = static_cast<uint64_t>(aux) | (static_cast<uint64_t>(dec->expected_slab_idx) << 32);
-      dec->expected_slab_idx = static_cast<uint8_t>(dec->expected_slab_idx + raw_sz / 768);
+      dec->expected_slab_idx = static_cast<uint8_t>(dec->expected_slab_idx + raw_sz / pkt_bytes);
       dec->total_raw += raw_sz;
       return 1;
     }
@@ -271,7 +287,7 @@ XdmaRelayClient::XdmaRelayClient(size_t packet_bytes, unsigned channels) : owner
   unsigned long port = strtoul(port_string, &end, 10);
   require(end && !*end && port <= 65535, "invalid XDMA_RELAY_PORT");
   sockaddr_in address = endpoint(getenv("XDMA_RELAY_LISTEN"), port);
-  require(channels && channels <= 16 && packet_bytes && packet_bytes <= MAX_PACKET, "invalid relay profile");
+  require(channels && channels <= 16 && packet_bytes == HOST_LAYOUT.packet_bytes(), "invalid relay profile");
   int listener = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
   require(listener >= 0, "relay listener socket");
   try {
@@ -298,7 +314,9 @@ XdmaRelayClient::XdmaRelayClient(size_t packet_bytes, unsigned channels) : owner
     };
     control = accept_peer();
     tune_socket(control, true);
-    require(put(control, channels) && put(control, packet_bytes), "relay send profile");
+    require(put(control, channels) && put(control, packet_bytes) && put(control, HOST_LAYOUT.packge_num) &&
+                put(control, HOST_LAYOUT.batch_bytes) && put(control, HOST_LAYOUT.entry_bytes),
+            "relay send profile");
     uint32_t status;
     require(get(control, status) && !status, "relay open control device");
     for (unsigned i = 0; i < channels; ++i) {
@@ -308,7 +326,6 @@ XdmaRelayClient::XdmaRelayClient(size_t packet_bytes, unsigned channels) : owner
       require(get(fd, status) && status == i && get(fd, status) && !status, "relay open C2H device");
     }
     started.resize(channels);
-    pending.resize(channels);
     offset.resize(channels);
     impl = std::make_unique<Impl>();
     impl->decoders.reserve(channels);
@@ -318,7 +335,7 @@ XdmaRelayClient::XdmaRelayClient(size_t packet_bytes, unsigned channels) : owner
     for (int fd: streams)
       socket_timeout(fd);
     close(listener);
-    printf("[fpga-host] XDMA relay V2 (MASK-COL) connected: %u channels, %zu bytes/packet\n", channels, packet_bytes);
+    printf("[fpga-host] XDMA relay connected: %u channels, %zu bytes/packet\n", channels, packet_bytes);
   } catch (...) {
     close(listener);
     stop();
@@ -351,33 +368,10 @@ void XdmaRelayClient::stop() {
 ssize_t XdmaRelayClient::read(unsigned channel, void *buffer, size_t size) {
   int fd = streams.at(channel);
   if (!started[channel]) {
-#ifndef NO_ZSTD_COMPRESSION
-    const uint32_t start_word = STREAM_START_V2;
-#else
-    const uint32_t start_word = STREAM_START_V1;
-#endif
-    if (!put(fd, start_word))
+    if (!put(fd, STREAM_START))
       return -1;
     started[channel] = true;
   }
-#ifdef NO_ZSTD_COMPRESSION
-  if (offset[channel] == pending[channel].size()) {
-    uint32_t error;
-    if (!block(fd, pending[channel], error))
-      return -1;
-    offset[channel] = 0;
-    if (error) {
-      errno = error;
-      return -1;
-    }
-    if (pending[channel].empty())
-      return 0;
-  }
-  size_t n = std::min(size, pending[channel].size() - offset[channel]);
-  memcpy(buffer, pending[channel].data() + offset[channel], n);
-  offset[channel] += n;
-  return n;
-#else
   ChannelDecoder *dec = impl->decoders.at(channel).get();
   if (dec->fatal_err) {
     errno = dec->fatal_err;
@@ -403,6 +397,7 @@ ssize_t XdmaRelayClient::read(unsigned channel, void *buffer, size_t size) {
       if (aux == 0) {
         dec->decoded_buf.swap(dec->wire_buf);
       } else {
+#ifndef NO_ZSTD_COMPRESSION
         if (aux > MAX_BLOCK || !dec->dctx) {
           dec->fatal_err = EPROTO;
           errno = EPROTO;
@@ -416,17 +411,28 @@ ssize_t XdmaRelayClient::read(unsigned channel, void *buffer, size_t size) {
           errno = EPROTO;
           return -1;
         }
+#else
+        dec->fatal_err = ENOTSUP;
+        errno = ENOTSUP;
+        return -1;
+#endif
       }
       dec->total_raw += dec->decoded_buf.size();
     } else if (ftype == FRAME_MASK32) {
+#ifndef NO_ZSTD_COMPRESSION
       if (!dec->dctx || !decode_mask32_slab(dec->wire_buf.data(), dec->wire_buf.size(), static_cast<uint8_t>(aux),
-                                            dec->dctx, dec->decoded_buf)) {
+                                            HOST_LAYOUT, dec->dctx, dec->decoded_buf)) {
         dec->decoded_buf.clear();
         dec->fatal_err = EPROTO;
         errno = EPROTO;
         return -1;
       }
       dec->total_raw += dec->decoded_buf.size();
+#else
+      dec->fatal_err = ENOTSUP;
+      errno = ENOTSUP;
+      return -1;
+#endif
     } else {
       dec->fatal_err = EPROTO;
       errno = EPROTO;
@@ -437,7 +443,6 @@ ssize_t XdmaRelayClient::read(unsigned channel, void *buffer, size_t size) {
   memcpy(buffer, dec->decoded_buf.data() + offset[channel], n);
   offset[channel] += n;
   return n;
-#endif
 }
 
 ssize_t XdmaRelayClient::write(const void *buffer, size_t size) {

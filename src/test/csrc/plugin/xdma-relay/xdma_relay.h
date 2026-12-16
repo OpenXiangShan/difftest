@@ -28,7 +28,7 @@ public:
   XdmaRelaySlabDecoder(const XdmaRelaySlabDecoder &) = delete;
   XdmaRelaySlabDecoder &operator=(const XdmaRelaySlabDecoder &) = delete;
 
-  // Decode one self-contained V2 relay slab directly into contiguous 64-byte DifftestBatch beats.
+  // Decode one self-contained relay slab directly into contiguous DifftestBatch beats.
   bool decode_to_beats(uint32_t frame_type, uint64_t aux, const uint8_t *payload, uint32_t payload_bytes,
                        std::vector<uint8_t> &beats_out);
 
@@ -46,7 +46,7 @@ public:
   XdmaRelayClient(size_t packet_bytes, unsigned channels);
   ~XdmaRelayClient();
   ssize_t read(unsigned channel, void *buffer, size_t size);
-  // C1-Lite passthrough: reads and validates one self-contained V2 wire frame without decompressing.
+  // C1-Lite passthrough: reads and validates one self-contained wire frame without decompressing.
   // Returns 1 on valid frame, 0 on clean EOF, -1 on error (errno=ETIMEDOUT is retryable).
   int read_raw_slab(unsigned channel, uint32_t &frame_type, uint64_t &slab_aux, std::vector<uint8_t> &payload);
   std::unique_ptr<XdmaRelaySlabDecoder> create_slab_decoder() const;
@@ -61,7 +61,6 @@ private:
   int control = -1;
   std::vector<int> streams;
   std::vector<uint8_t> started;
-  std::vector<std::vector<char>> pending;
   std::vector<size_t> offset;
   std::mutex commands;
   std::unique_ptr<Impl> impl;

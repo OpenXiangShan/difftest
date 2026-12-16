@@ -74,14 +74,12 @@ FpgaXdma::FpgaXdma(bool fork_readers, size_t pool_slots, bool batch_read) {
   this->fork_readers = fork_readers;
   this->batch_read = batch_read;
   const size_t nominal_slots = fork_readers ? pool_slots : NUM_BLOCKS;
-  use_compressed_pool = relay && (CONFIG_DMA_CHANNELS <= 1) && (DMA_PACKGE_NUM == 8) &&
-                        (CONFIG_DIFFTEST_BATCH_BYTELEN == 64) && (sizeof(FpgaPackgeHead) == 768) &&
-                        XdmaRelayClient::compressed_pool_enabled();
+  use_compressed_pool = relay && (CONFIG_DMA_CHANNELS <= 1) && XdmaRelayClient::compressed_pool_enabled();
   if (use_compressed_pool) {
     const size_t ring_bytes = XdmaRelayClient::compressed_pool_bytes(nominal_slots);
     packet_pool = std::make_unique<MemoryIdxPool>(sizeof(FpgaPackgeHead), nominal_slots, ring_bytes);
-    printf("[fpga-host] CompressedSlabPool enabled: %zu MiB ring (vs %.1f MiB raw 768B pool)\n", ring_bytes >> 20,
-           (nominal_slots * sizeof(FpgaPackgeHead)) / (1024.0 * 1024.0));
+    printf("[fpga-host] CompressedSlabPool enabled: %zu MiB ring (vs %.1f MiB raw %zuB pool)\n", ring_bytes >> 20,
+           (nominal_slots * sizeof(FpgaPackgeHead)) / (1024.0 * 1024.0), sizeof(FpgaPackgeHead));
   } else {
     packet_pool = std::make_unique<MemoryIdxPool>(sizeof(FpgaPackgeHead), nominal_slots);
   }
@@ -552,14 +550,14 @@ void FpgaXdma::process_packets() {
       // Advance shared ring cursor before feeding beats so any mid-slab fork()
       // inherits slab_beats via CoW and pins its reader cursor at the next slab.
       packet_pool->advance_slab(sv.aligned_size);
-      const size_t n_beats = slab_beats.size() / 64;
+      const size_t n_beats = slab_beats.size() / CONFIG_DIFFTEST_BATCH_BYTELEN;
       for (size_t b = 0; b < n_beats && running && signal_num == 0; ++b) {
         if (packet_pool->aborted()) {
           abort();
           return;
         }
-        v_difftest_Batch(slab_beats.data() + b * 64);
-        if (((b + 1) & 7u) == 0 && fork_readers && poll_callbacks && packet_idle && packet_idle()) {
+        v_difftest_Batch(slab_beats.data() + b * CONFIG_DIFFTEST_BATCH_BYTELEN);
+        if (((b + 1) % DMA_PACKGE_NUM) == 0 && fork_readers && poll_callbacks && packet_idle && packet_idle()) {
           abort();
           return;
         }
