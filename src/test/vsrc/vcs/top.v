@@ -131,7 +131,7 @@ initial begin
   integer soc_half_period;
   soc_half_period = get_soc_half_period();
   reset_delay = (4 * soc_half_period > 100) ? (4 * soc_half_period) : 100;
-  #(reset_delay) reset = 0;
+  #(reset_delay) reset <= 1'b0;
 `else
   #100 reset = 0;
 `endif // CONFIG_HAS_LLC_ASYNC_CLOCK

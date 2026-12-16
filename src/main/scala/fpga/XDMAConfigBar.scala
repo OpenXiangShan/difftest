@@ -97,8 +97,6 @@ class XDMAConfigBar(val addrWidth: Int = 32, val dataWidth: Int = 32) extends Mo
   io.memCtrl.ramSizeMB := regfile(XDMAConfigReg.RamSizeMB.id)
   io.memCtrl.h2cSizeMB := regfile(XDMAConfigReg.H2CSizeMB.id)
   io.memCtrl.cpuAXIDelay := regfile(XDMAConfigReg.CpuAXIDelay.id)
-  io.cfgReset := regfile(XDMAConfigReg.CfgReset.id)(0)
-
   private def mergeByByte(oldData: UInt, newData: UInt, strb: UInt): UInt = {
     VecInit((0 until dataWidth / 8).map { i =>
       Mux(strb(i), newData(8 * i + 7, 8 * i), oldData(8 * i + 7, 8 * i))
@@ -112,8 +110,14 @@ class XDMAConfigBar(val addrWidth: Int = 32, val dataWidth: Int = 32) extends Mo
   val wValid = RegInit(false.B)
   val bValid = RegInit(false.B)
 
-  io.axilite.aw.ready := !awValid && !bValid
-  io.axilite.w.ready := !wValid && !bValid
+  // Wait for any pending write response (including the CfgReset write itself)
+  // to handshake before asserting cfgReset, and block new AXI-Lite requests
+  // while the BAR is held in reset.
+  val inReset = reset.asBool
+  io.cfgReset := regfile(XDMAConfigReg.CfgReset.id)(0) && !bValid
+
+  io.axilite.aw.ready := !inReset && !awValid && !bValid
+  io.axilite.w.ready := !inReset && !wValid && !bValid
   io.axilite.b.valid := bValid
   io.axilite.b.bits.resp := 0.U
 
@@ -153,12 +157,12 @@ class XDMAConfigBar(val addrWidth: Int = 32, val dataWidth: Int = 32) extends Mo
   val rValid = RegInit(false.B)
   val rData = Reg(UInt(dataWidth.W))
 
-  io.axilite.ar.ready := arReady
+  io.axilite.ar.ready := !inReset && arReady
   io.axilite.r.valid := rValid
   io.axilite.r.bits.data := rData
   io.axilite.r.bits.resp := 0.U
 
-  when(io.axilite.ar.valid && arReady) {
+  when(io.axilite.ar.fire) {
     val readWord = io.axilite.ar.bits.addr(addrWidth - 1, 2)
     val readIdx = readWord(idxBits - 1, 0)
     rData := Mux(readWord < numRegs.U, regfile(readIdx), 0.U)

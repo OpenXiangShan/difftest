@@ -222,9 +222,21 @@ class SimTop[T <: RawModule with HasDiffTestInterfaces](cpuGen: => T, modPrefix:
           val mem = memCtrl.io.ctrl
           socClock match {
             case Some(llcClock) =>
+              val memInitPrev = RegNext(hostMem.memInit, false.B)
+              val memInitEpochReg = RegInit(false.B)
+              val memInitEpoch = Mux(hostMem.memInit && !memInitPrev, ~memInitEpochReg, memInitEpochReg)
+              memInitEpochReg := memInitEpoch
+
+              val memH2CPrev = RegNext(hostMem.memH2C, false.B)
+              val memH2CEpochReg = RegInit(false.B)
+              val memH2CEpoch = Mux(hostMem.memH2C && !memH2CPrev, ~memH2CEpochReg, memH2CEpochReg)
+              memH2CEpochReg := memH2CEpoch
+
               val cmdIn = Wire(new Bundle {
                 val memInit = Bool()
+                val memInitEpoch = Bool()
                 val memH2C = Bool()
+                val memH2CEpoch = Bool()
                 val memCPU = Bool()
                 val seed = UInt(32.W)
                 val ramSizeMB = UInt(32.W)
@@ -232,7 +244,9 @@ class SimTop[T <: RawModule with HasDiffTestInterfaces](cpuGen: => T, modPrefix:
                 val cpuAXIDelay = UInt(32.W)
               })
               cmdIn.memInit := hostMem.memInit
+              cmdIn.memInitEpoch := memInitEpoch
               cmdIn.memH2C := hostMem.memH2C
+              cmdIn.memH2CEpoch := memH2CEpoch
               cmdIn.memCPU := hostMem.memCPU
               cmdIn.seed := hostMem.seed
               cmdIn.ramSizeMB := hostMem.ramSizeMB
@@ -243,22 +257,51 @@ class SimTop[T <: RawModule with HasDiffTestInterfaces](cpuGen: => T, modPrefix:
               commandCDC.io.destinationReset.get := memReset.asAsyncReset
               commandCDC.io.in := cmdIn.asUInt
               val cmdOut = commandCDC.io.out.asTypeOf(chiselTypeOf(cmdIn))
-              mem.memInit := cmdOut.memInit
-              mem.memH2C := cmdOut.memH2C
               mem.memCPU := cmdOut.memCPU
               mem.seed := cmdOut.seed
               mem.ramSizeMB := cmdOut.ramSizeMB
               mem.h2cSizeMB := cmdOut.h2cSizeMB
               mem.cpuAXIDelay := cmdOut.cpuAXIDelay
 
+              val (initDoneEpoch, initDoneStatus, h2cDoneEpoch, h2cDoneStatus) =
+                withClockAndReset(llcClock, memReset) {
+                  val iDoneEpoch = RegInit(false.B)
+                  val iDoneStatus = RegInit(0.U(2.W))
+                  val iCooling = RegInit(false.B)
+                  val iActive = cmdOut.memInit && (cmdOut.memInitEpoch =/= iDoneEpoch) && !iCooling
+                  mem.memInit := iActive
+                  when(iCooling) {
+                    iCooling := false.B
+                  }.elsewhen(iActive && mem.memInitStatus =/= 0.U) {
+                    iDoneEpoch := cmdOut.memInitEpoch
+                    iDoneStatus := mem.memInitStatus
+                    iCooling := true.B
+                  }
+
+                  val hDoneEpoch = RegInit(false.B)
+                  val hDoneStatus = RegInit(0.U(2.W))
+                  val hCooling = RegInit(false.B)
+                  val hActive = cmdOut.memH2C && (cmdOut.memH2CEpoch =/= hDoneEpoch) && !hCooling
+                  mem.memH2C := hActive
+                  when(hCooling) {
+                    hCooling := false.B
+                  }.elsewhen(hActive && mem.memH2CStatus =/= 0.U) {
+                    hDoneEpoch := cmdOut.memH2CEpoch
+                    hDoneStatus := mem.memH2CStatus
+                    hCooling := true.B
+                  }
+
+                  (iDoneEpoch, iDoneStatus, hDoneEpoch, hDoneStatus)
+                }
+
               val statusCDC = withClockAndReset(llcClock, memReset) {
-                Module(new StableUIntCDC(4, splitReset = true))
+                Module(new StableUIntCDC(6, splitReset = true))
               }
               statusCDC.io.destinationClock := ref_clock.get
               statusCDC.io.destinationReset.get := cfgResetActive.asAsyncReset
-              statusCDC.io.in := mem.memInitStatus ## mem.memH2CStatus
-              hostMem.memInitStatus := statusCDC.io.out(3, 2)
-              hostMem.memH2CStatus := statusCDC.io.out(1, 0)
+              statusCDC.io.in := initDoneEpoch ## initDoneStatus ## h2cDoneEpoch ## h2cDoneStatus
+              hostMem.memInitStatus := Mux(statusCDC.io.out(5) === memInitEpoch, statusCDC.io.out(4, 3), 0.U)
+              hostMem.memH2CStatus := Mux(statusCDC.io.out(2) === memH2CEpoch, statusCDC.io.out(1, 0), 0.U)
             case None =>
               mem <> hostMem
           }
