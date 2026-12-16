@@ -35,8 +35,33 @@ On the board machine:
     ./build/fpga-xdma-relay --connect 192.0.2.10 --port 55273 \
       --token-file /private/run/relay.token
 
+### UVHS GBus relay (`fpga-gbus-relay`)
+
+On UVHS systems using GeneralBus (`DIFFTEST_HOSTIF=GBUS`), the runtime host
+typically has slower single-core CPU performance than a dedicated compute host,
+and `libuvgbus.so`'s built-in remote TCP RPC adds heavy per-call latency over
+the network. `fpga-gbus-relay` bridges local `libuvgbus.so` (`127.0.0.1`) on
+the UVHS runtime machine to the same MASK-COL + ZSTD relay protocol:
+
+- **Compute host**: runs standard `fpga-host` (built with default
+  `DIFFTEST_HOSTIF=XDMA` and `USE_XDMA_H2C=1` for H2C workload loading;
+  **zero `libuvgbus.so` dependency**).
+- **UVHS runtime host**: runs `fpga-gbus-relay` (the only binary that links
+  vendor `libuvgbus.so`, talking locally to `uv_runtime_daemon` over loopback).
+
+Build `fpga-gbus-relay` with the vendor runtime SDK path:
+
+    make fpga-gbus-relay GBUS_RUNTIME_ROOT=/path/to/uvhs/gbus_runtime
+
+Start it on the UVHS runtime machine (or launch everything from the compute
+host with `env-scripts` `make -s relay_host_env DIFFTEST_HOSTIF=GBUS ...`):
+
+    ./build/fpga-gbus-relay --connect 192.0.2.10 --port 55273 \
+      --token-file /private/run/relay.token --gbus-host 127.0.0.1 --board 0 --fpga 2
+
 With `env-scripts`, `make -s relay_host_env ...` automates launching the board
-daemon over SSH, provisioning the token file, and exporting `XDMA_RELAY_*` and
+daemon (`fpga-xdma-relay` for XDMA, `fpga-gbus-relay` for GBus) over SSH,
+provisioning the token file, and exporting `XDMA_RELAY_*` and
 `FPGA_HOST_CLEANUP_CMD` so all commands are launched from the compute host.
 
 The compute machine listens and the board connects. Either command may start
@@ -58,8 +83,9 @@ specific CPU profile.
 
 C2H reads start only when the host requests the stream, after workload
 initialization. Compression is enabled by default using a 3-stage streaming
-pipeline (C2H reader -> MASK-COL + ZSTD level 5 compressor -> TCP sender) with
-bounded queues (32 MiB raw / 16 MiB wire) and 15 ms idle slab flushes:
+pipeline (reader -> MASK-COL + ZSTD compressor -> TCP sender; default ZSTD
+level 5 for `fpga-xdma-relay`, level 1 for `fpga-gbus-relay`) with bounded
+queues (32 MiB raw / 16 MiB wire) and 15 ms idle slab flushes:
 
 - For 32-byte-aligned batch payloads, `FRAME_MASK32` strips zero bytes per
   32-byte chunk, transposes hot byte lanes with adaptive 1-byte deltas, and

@@ -7,7 +7,8 @@ USE_SERIAL_PORT ?= 1
 
 FPGA_CXXFILES  = $(SIM_CXXFILES) $(shell find $(FPGA_CSRC_DIR) -name "*.cpp")
 FPGA_CXXFLAGS  = $(subst \\\",\", $(SIM_CXXFLAGS)) -I$(FPGA_CSRC_DIR) -DCONFIG_DMA_CHANNELS=$(DMA_CHANNELS) -DFPGA_HOST
-FPGA_CXXFLAGS += -std=c++20 -O3 -flto -march=native -mtune=native
+FPGA_ARCH_FLAGS ?= -march=native -mtune=native
+FPGA_CXXFLAGS += -std=c++20 -O3 -flto $(FPGA_ARCH_FLAGS)
 FPGA_LDFLAGS   = $(SIM_LDFLAGS) -lpthread -ldl
 
 DIFFTEST_HOSTIF ?= XDMA
