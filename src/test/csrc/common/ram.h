@@ -91,7 +91,7 @@ public:
   void load_image(const char *image, MemoryWriteMode raw_mode);
   bool enable_cow();
   void seal_cow();
-  void *create_cow_branch() override;
+  void *create_cow_branch();
   uint64_t pad_img_size(uint64_t align);
   void clone(std::function<void(void *, size_t)> func, bool skip_zero = false) {
     size_t n_bytes = (skip_zero && !clone_full_mem) ? img_size : get_size();
