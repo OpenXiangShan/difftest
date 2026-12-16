@@ -164,8 +164,8 @@ Emulator::Emulator(int argc, const char *argv[])
   }
   if (enable_mem_cow) {
     static_cast<MmapMemory *>(simMemory)->seal_cow();
-    Info("Automatically enabling RAM COW for loaded image of %lu bytes, RAM of %lu bytes\n",
-         simMemory->get_img_size(), simMemory->get_size());
+    Info("Automatically enabling RAM COW for loaded image of %lu bytes, RAM of %lu bytes\n", simMemory->get_img_size(),
+         simMemory->get_size());
   }
 
 #ifdef WITH_EXTERNAL_MEMORY_BACKEND
