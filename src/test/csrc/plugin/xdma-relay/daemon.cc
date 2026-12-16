@@ -181,11 +181,11 @@ static void stream_c2h(int sock, int device, const PacketLayout &layout, const R
       std::unique_lock<std::mutex> lk(raw_mu);
       if (raw_stop)
         return;
-      const bool was_empty = raw_stage.empty();
-      if (was_empty)
+      const size_t prev_sz = raw_stage.size();
+      if (prev_sz == 0)
         raw_stage_since = std::chrono::steady_clock::now();
       raw_stage.insert(raw_stage.end(), src, src + len);
-      bool notify = was_empty;
+      bool notify = (prev_sz < packet);
       if (raw_stage.size() >= slab_bytes) {
         if (flush_stage_locked(lk))
           notify = true;
@@ -298,15 +298,18 @@ static void stream_c2h(int sock, int device, const PacketLayout &layout, const R
       }
     };
 
-    auto flush_accum = [&](bool force_all) {
+    auto flush_accum = [&](bool flush_complete_packets) {
       size_t off = 0;
       while (accum.size() - off >= slab_bytes) {
         emit_slab(accum.data() + off, slab_bytes);
         off += slab_bytes;
       }
-      if (force_all && off < accum.size()) {
-        emit_slab(accum.data() + off, accum.size() - off);
-        off = accum.size();
+      if (flush_complete_packets) {
+        const size_t complete = ((accum.size() - off) / packet) * packet;
+        if (complete > 0) {
+          emit_slab(accum.data() + off, complete);
+          off += complete;
+        }
       }
       if (off == accum.size()) {
         accum.clear();
@@ -323,8 +326,8 @@ static void stream_c2h(int sock, int device, const PacketLayout &layout, const R
       {
         std::unique_lock<std::mutex> lk(raw_mu);
         auto wake_pred = [&]() { return raw_stop || !raw_q.empty() || raw_stage.size() >= slab_bytes; };
-        if (accum.empty() && raw_stage.empty()) {
-          raw_cv.wait(lk, [&]() { return wake_pred() || !raw_stage.empty(); });
+        if (accum.size() + raw_stage.size() < packet) {
+          raw_cv.wait(lk, [&]() { return wake_pred() || accum.size() + raw_stage.size() >= packet; });
         } else {
           auto base_t = accum.empty() ? raw_stage_since : accum_start;
           if (!accum.empty() && !raw_stage.empty() && raw_stage_since < base_t)
@@ -338,7 +341,8 @@ static void stream_c2h(int sock, int device, const PacketLayout &layout, const R
           got_item = true;
         } else if (!raw_stage.empty() &&
                    (raw_stage.size() >= slab_bytes || raw_stop ||
-                    std::chrono::steady_clock::now() - raw_stage_since >= std::chrono::milliseconds(15))) {
+                    (accum.size() + raw_stage.size() >= packet &&
+                     std::chrono::steady_clock::now() - raw_stage_since >= std::chrono::milliseconds(15)))) {
           item.data = std::move(raw_stage);
           raw_stage.clear();
           if (raw_spare.capacity() >= slab_bytes + read_bytes) {
@@ -373,11 +377,18 @@ static void stream_c2h(int sock, int device, const PacketLayout &layout, const R
         }
         if (item.error || item.eof) {
           flush_accum(true);
-          push_wire(FRAME_EOF, item.error, {});
+          uint32_t eof_err = item.error;
+          if (item.eof && !accum.empty()) {
+            // A terminal EOF cannot complete a truncated trailing packet.
+            accum.clear();
+            if (eof_err == 0)
+              eof_err = EPROTO;
+          }
+          push_wire(FRAME_EOF, eof_err, {});
           if (item.eof)
             break;
         }
-      } else if (!accum.empty() &&
+      } else if (accum.size() >= packet &&
                  std::chrono::steady_clock::now() - accum_start >= std::chrono::milliseconds(15)) {
         flush_accum(true);
       }

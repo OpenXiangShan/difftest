@@ -339,8 +339,10 @@ XdmaRelayClient::XdmaRelayClient(size_t packet_bytes, unsigned channels) : owner
   } catch (...) {
     close(listener);
     stop();
-    if (control >= 0)
+    if (control >= 0) {
+      shutdown(control, SHUT_RDWR);
       close(control);
+    }
     for (int fd: streams)
       close(fd);
     impl.reset();
@@ -350,8 +352,11 @@ XdmaRelayClient::XdmaRelayClient(size_t packet_bytes, unsigned channels) : owner
 
 XdmaRelayClient::~XdmaRelayClient() {
   stop();
-  if (control >= 0)
+  if (control >= 0) {
+    if (getpid() == owner)
+      shutdown(control, SHUT_RDWR);
     close(control);
+  }
   for (int fd: streams)
     close(fd);
 }
@@ -359,8 +364,8 @@ XdmaRelayClient::~XdmaRelayClient() {
 void XdmaRelayClient::stop() {
   if (getpid() != owner)
     return;
-  if (control >= 0)
-    shutdown(control, SHUT_RDWR);
+  // Cancel C2H streams only; keep the control socket open until ~XdmaRelayClient()
+  // so fpga_finish() can complete the final HOST_IO_LINK_ENABLE=false BAR write.
   for (int fd: streams)
     shutdown(fd, SHUT_RDWR);
 }
