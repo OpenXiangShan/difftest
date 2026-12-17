@@ -13,6 +13,13 @@
 #include "mma/mma_verifier.h"
 
 namespace {
+void verify_cpu_batch(const std::vector<MmaVerificationBuffer *> &buffers, std::vector<uint8_t> &passed) {
+  passed.clear();
+  passed.reserve(buffers.size());
+  for (auto *buffer: buffers)
+    passed.push_back(verify_cpu_mma(buffer) ? 1 : 0);
+}
+
 class MmaBackendClient final : public MmaBackend {
 public:
   void start() override {
@@ -24,7 +31,8 @@ public:
   }
 
   void prepare_result(MmaVerificationBuffer *buffer) override {
-    connection.prepare_result(buffer);
+    if (!buffer->amu_event.block_scaled)
+      connection.prepare_result(buffer);
   }
 
   void release_result(MmaVerificationBuffer *buffer) override {
@@ -32,10 +40,16 @@ public:
   }
 
   void verify(const std::vector<MmaVerificationBuffer *> &buffers, std::vector<uint8_t> &passed) override {
-    connection.verify(buffers, passed);
+    if (!buffers.empty() && buffers.front()->amu_event.block_scaled) {
+      verify_cpu_batch(buffers, passed);
+    } else {
+      connection.verify(buffers, passed);
+    }
   }
 
   bool is_batch_compatible(const MmaVerificationBuffer *first, const MmaVerificationBuffer *candidate) const override {
+    if (first->amu_event.block_scaled || candidate->amu_event.block_scaled)
+      return first->amu_event.block_scaled == candidate->amu_event.block_scaled;
 #ifdef CONFIG_DIFFTEST_MMA_CUDA
     if (!is_mma_32bit_result_type(first->amu_event.typed))
       return false;
@@ -57,10 +71,7 @@ private:
 class CpuInlineBackend final : public MmaBackend {
 public:
   void verify(const std::vector<MmaVerificationBuffer *> &buffers, std::vector<uint8_t> &passed) override {
-    passed.clear();
-    passed.reserve(buffers.size());
-    for (auto *buffer: buffers)
-      passed.push_back(verify_cpu_mma(buffer) ? 1 : 0);
+    verify_cpu_batch(buffers, passed);
   }
 };
 } // namespace

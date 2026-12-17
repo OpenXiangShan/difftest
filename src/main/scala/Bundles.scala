@@ -441,6 +441,8 @@ class AmuCtrlEvent extends DifftestBaseBundle with HasValid {
   val typed = UInt(3.W)
   val isfp = Bool()
 
+  val block_scaled = Bool()
+
   def ms: UInt = md
   def ls: Bool = sat
   def transpose: Bool = isfp

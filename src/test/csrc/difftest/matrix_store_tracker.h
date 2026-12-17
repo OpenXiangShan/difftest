@@ -147,11 +147,12 @@ public:
 private:
   static constexpr uint64_t AccStore0Tag = 3;
   static constexpr uint64_t TRStore0Tag = 6;
+  static constexpr uint64_t ScaleStore0Tag = 7;
   static constexpr uint64_t SourceTagMask = 7;
 
   static bool has_write_tag(uint64_t encodedSourceId) {
     const auto tag = encodedSourceId & SourceTagMask;
-    return tag == AccStore0Tag || tag == TRStore0Tag;
+    return tag == AccStore0Tag || tag == TRStore0Tag || tag == ScaleStore0Tag;
   }
 
   static void set_failure(MatrixStoreFailure *failure, MatrixStoreTrackerStatus status, bool isRequest, size_t lane,

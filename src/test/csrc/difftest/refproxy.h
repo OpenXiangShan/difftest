@@ -207,6 +207,7 @@ public:
   f(ref_get_msync_event_other_info, difftest_get_msync_event_other_info, void, void*)                       \
   f(ref_amu_exec, difftest_amu_exec, int, void*, void*)                                                     \
   f(ref_amu_exec_hash, difftest_amu_exec_hash, int, void*, void*)                                           \
+  f(ref_amu_lazy_scaled, difftest_amu_lazy_scaled, void, void*, void*, void*, void*, void*, void*, void*)   \
   f(ref_amu_lazy, difftest_amu_lazy, void, void*, void*, void*, void*, void*)                               \
   f(ref_ame_replay_state_size, difftest_ame_replay_state_size, size_t, )                                    \
   f(ref_ame_replay_state_save, save_ame_replay_state, void, void*)                                         \
@@ -519,7 +520,16 @@ public:
     }
   }
 
-  inline int exec_amu_lazy(struct AmuCtrlEvent *amu_ctrl, void *res, void *src1, void *src2, void *src3) {
+  inline int exec_amu_lazy(struct AmuCtrlEvent *amu_ctrl, void *res, void *src1, void *src2, void *src3, void *scale1,
+                           void *scale2) {
+    if (scale1 && scale2) {
+      if (!ref_amu_lazy_scaled) {
+        report_unsupported_ref("block-scaled AME operands");
+        return 1;
+      }
+      ref_amu_lazy_scaled(amu_ctrl, res, src1, src2, src3, scale1, scale2);
+      return 0;
+    }
     if (ref_amu_lazy) {
       ref_amu_lazy(amu_ctrl, res, src1, src2, src3);
       return 0;
@@ -661,6 +671,7 @@ struct AmuCtrlEvent {
   uint8_t types2;
   uint8_t typed;
   uint8_t isfp;
+  uint8_t block_scaled;
   uint64_t base;
   uint64_t stride;
   uint64_t pc;

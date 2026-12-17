@@ -56,6 +56,9 @@ private:
 #ifdef CONFIG_DIFFTEST_AMUCTRLEVENT
 
 static constexpr size_t kMmaSourceRowBytes = CONFIG_DIFF_AMU_TRLEN / 8;
+// A full NVFP4 row has one scale byte per 16 packed FP4 elements.
+static constexpr size_t kMmaScaleRowBytes = (kMmaSourceRowBytes + 7) / 8;
+static constexpr size_t kMmaScaleRegBytes = CONFIG_DIFF_AMU_AB_REG_SIZE_BYTES / kMmaSourceRowBytes * kMmaScaleRowBytes;
 static constexpr size_t kMmaResultRowBytes = CONFIG_DIFF_AMU_ARLEN / 8;
 
 bool compare_mma_rows(const void *lhs, const void *rhs, size_t rows, size_t row_bytes);
