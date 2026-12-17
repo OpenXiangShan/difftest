@@ -155,6 +155,11 @@ int InstrCommitChecker::check(const DifftestInstrCommit &probe) {
   // MMIO accessing should not be a branch or jump, just +2/+4 to get the next pc
   // to skip the checking of an instruction, just copy the reg state to reference design
   if (probe.skip || (DEBUG_MODE_SKIP(probe.valid, probe.pc, probe.inst))) {
+#ifdef CONFIG_DIFFTEST_EMBEDDED
+    // A fused MMIO read skips only the load. Execute its address calculation first.
+    if (probe.nFused)
+      proxy->ref_exec(1);
+#endif
     // We use the physical register file to get wdata
     proxy->skip_one(probe.isRVC, (probe.rfwen && probe.wdest != 0), probe.fpwen, probe.vecwen, probe.wdest,
                     commit_data);

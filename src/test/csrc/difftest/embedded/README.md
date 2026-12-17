@@ -24,7 +24,8 @@ state from [the scalar profile](profile.json). No RTL simulator is required.
 Include [rtl_difftest.h](rtl_difftest.h). All functions use the
 `rtl_difftest_` prefix. Zero-initialize the configuration and each event.
 
-1. Check `get_abi_version()` against `RTL_DIFFTEST_ABI_VERSION` (v1).
+1. Check `get_abi_version()` against `RTL_DIFFTEST_ABI_VERSION` (v2).
+   Rebuild both the host and library when upgrading from v1.
    `build_info()` describes the compiled profile.
 2. Set `abi_version`, `struct_size = sizeof(config)`, `reference_so` to the
    REF path below, `ram_base = 0x80000000` and a nonzero byte count in
@@ -43,12 +44,27 @@ Check every status. On failure, read the creation buffer or copy
 can be corrected before the REF advances. A mismatch or execution error
 ends the run. Mismatch diagnostics include up to 16 recent transitions.
 
+### Fused commits
+
+For two integer operations or loads retired together, call `step` once.
+Set `n_fused = 1`, supply the first PC and instruction, and put the second
+encoding in `fused_instruction`. Write metadata describes the last member.
+Supply the full state and next PC after both instructions. Leave both fusion
+fields zero for single instructions, exceptions and interrupts.
+
+The native `nFused` checker advances the REF twice and compares once.
+A result overwritten inside the pair is invisible to that comparison.
+The pair uses one `sequence` number and adds two to `stats.commits`.
+Only an address calculation followed by an integer MMIO load may use
+`RTL_DIFFTEST_SKIP_MMIO`. The REF executes the first instruction and
+synchronizes the load result. Keep atomics and counter reads separate.
+
 ## Scope
 
 One active handle per process, one core and one commit slot. Serialize all
 calls. The host owns signals, scheduling, instruction selection and device
 classification. The scalar profile compares GPRs, FPRs, CSRs, FCSR and PC.
-Vector and hypervisor state, fusion, checkpoint restore and separate
+Vector and hypervisor state, checkpoint restore and separate
 memory, cache and TLB checks are outside this interface.
 
 - Mark every SC with `RTL_DIFFTEST_SC_VALID` and set

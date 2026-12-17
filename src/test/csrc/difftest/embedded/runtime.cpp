@@ -96,8 +96,10 @@ std::string context(rtl_difftest_handle *h, const std::string &message) {
   std::ostringstream out;
   out << "rtl DiffTest core=0 reference=" << h->reference << " " << message;
   if (!h->recent.empty()) {
-    out << " cycle=" << std::dec << h->recent.back().cycle << " pc=0x" << std::hex << h->recent.back().pc
-        << " next_pc=0x" << h->next_pc;
+    const auto &event = h->recent.back();
+    out << " cycle=" << std::dec << event.cycle << " pc=0x" << std::hex << event.pc << " next_pc=0x" << h->next_pc;
+    if (event.n_fused)
+      out << " n_fused=1 fused_instruction=0x" << event.fused_instruction;
     out << "\nrecent transitions (sequence pc instruction):";
     for (const auto &e: h->recent)
       out << "\n  " << std::dec << e.sequence << " 0x" << std::hex << e.pc << " 0x" << e.instruction;
@@ -179,6 +181,16 @@ bool readonly_counter(uint32_t instruction) {
          ((instruction >> 15) & 31) == 0 && counter;
 }
 
+// The host chooses fusion patterns. Only the MMIO skip needs to establish
+// that the prefix computes an address and cannot itself access a device.
+bool mmio_address(uint32_t instruction) {
+  return (instruction & 0xfe00707f) == 0x33 ||                       // ADD
+         (instruction & 0x707f) == 0x13 ||                           // ADDI
+         (instruction & 0x7f) == 0x17 ||                             // AUIPC
+         (instruction & 0xe003) == 0x1 ||                            // C.ADDI
+         ((instruction & 0xf003) == 0x9002 && (instruction & 0x7c)); // C.ADD, excluding C.JALR and C.EBREAK
+}
+
 constexpr unsigned skip_mask = RTL_DIFFTEST_SKIP_MMIO | RTL_DIFFTEST_SKIP_COUNTER;
 
 int validate_trap(rtl_difftest_handle *h, const rtl_difftest_event &event, const rtl_difftest_csr &csr) {
@@ -211,13 +223,20 @@ int validate_event(rtl_difftest_handle *h, const rtl_difftest_event &event, cons
     return error(h, RTL_DIFFTEST_UNSUPPORTED, "unsupported event kind, flags, or register destination");
   if (h->has_sequence && event.sequence <= h->sequence)
     return error(h, RTL_DIFFTEST_INVALID, "event sequence must increase strictly");
+  if (event.n_fused > 1 || bool(event.n_fused) != bool(event.fused_instruction) ||
+      (event.n_fused && (event.kind != RTL_DIFFTEST_COMMIT || !event.instruction)))
+    return error(h, RTL_DIFFTEST_INVALID, "fusion requires a commit with exactly one additional instruction");
   if (event.kind != RTL_DIFFTEST_COMMIT)
     return validate_trap(h, event, post.csr);
 
   const unsigned skip = event.flags & skip_mask;
+  const uint32_t last = event.n_fused ? event.fused_instruction : event.instruction;
+  if (event.n_fused && ((event.flags & ~RTL_DIFFTEST_SKIP_MMIO) || event.write_kind == RTL_DIFFTEST_WRITE_FP ||
+                        (event.instruction & 0x7f) == 0x2f || (last & 0x7f) == 0x2f))
+    return error(h, RTL_DIFFTEST_UNSUPPORTED, "fusion does not support atomics, counter skips or FP writes");
   if (skip == skip_mask || (event.flags & RTL_DIFFTEST_SC_SUCCESS && !(event.flags & RTL_DIFFTEST_SC_VALID)))
     return error(h, RTL_DIFFTEST_INVALID, "invalid transition flag combination");
-  if ((event.instruction & 0x7f) == 0x57)
+  if ((event.instruction & 0x7f) == 0x57 || (last & 0x7f) == 0x57)
     return error(h, RTL_DIFFTEST_UNSUPPORTED, "vector instructions are outside the scalar profile");
   const bool is_sc = (event.instruction & 0xf800007f) == 0x1800002f;
   if (is_sc != bool(event.flags & RTL_DIFFTEST_SC_VALID))
@@ -226,11 +245,13 @@ int validate_event(rtl_difftest_handle *h, const rtl_difftest_event &event, cons
     return RTL_DIFFTEST_OK;
 
   bool writes = true;
-  unsigned destination = (event.instruction >> 7) & 31;
+  unsigned destination = (last >> 7) & 31;
   if (event.write_kind == RTL_DIFFTEST_WRITE_FP ||
-      (skip == RTL_DIFFTEST_SKIP_MMIO && !scalar_mmio(event.instruction, writes, destination)) ||
-      (skip == RTL_DIFFTEST_SKIP_COUNTER && !readonly_counter(event.instruction)))
+      (skip == RTL_DIFFTEST_SKIP_MMIO && !scalar_mmio(last, writes, destination)) ||
+      (skip == RTL_DIFFTEST_SKIP_COUNTER && !readonly_counter(last)))
     return error(h, RTL_DIFFTEST_UNSUPPORTED, "skip requires a scalar integer device access or counter read");
+  if (event.n_fused && (!writes || !mmio_address(event.instruction)))
+    return error(h, RTL_DIFFTEST_UNSUPPORTED, "fused skip requires an address calculation followed by an MMIO load");
   if (event.destination != destination || (destination && event.write_kind != RTL_DIFFTEST_WRITE_INT) ||
       (!writes && event.write_kind != RTL_DIFFTEST_WRITE_NONE))
     return error(h, RTL_DIFFTEST_INVALID, "skip destination does not match the instruction's integer destination");
@@ -243,7 +264,7 @@ extern "C" uint32_t rtl_difftest_get_abi_version() {
 }
 
 extern "C" const char *rtl_difftest_build_info() {
-  return "RTL DiffTest embedded ABI=1 profile=RV64GC+Zba/Zbb/Zbs-U-single-core-single-slot state=672; shared "
+  return "RTL DiffTest embedded ABI=2 profile=RV64GC+Zba/Zbb/Zbs-U-single-core-single-slot state=672; shared "
          "Difftest/RefProxy/checkers";
 }
 
@@ -391,7 +412,10 @@ extern "C" int rtl_difftest_step(rtl_difftest_handle *h, const rtl_difftest_even
       commit.valid = 1;
       commit.pc = event->pc;
       commit.instr = event->instruction;
-      commit.isRVC = (event->instruction & 3) != 3;
+      commit.nFused = event->n_fused;
+      // skip_one advances by the length of the final device access.
+      const auto instruction = skip && event->n_fused ? event->fused_instruction : event->instruction;
+      commit.isRVC = (instruction & 3) != 3;
       commit.skip = skip != 0;
       commit.rfwen = event->write_kind == RTL_DIFFTEST_WRITE_INT;
       commit.fpwen = event->write_kind == RTL_DIFFTEST_WRITE_FP;
@@ -419,7 +443,7 @@ extern "C" int rtl_difftest_step(rtl_difftest_handle *h, const rtl_difftest_even
     if (h->checker->proxy->get_status() != 0)
       return error(h, RTL_DIFFTEST_ERROR, context(h, "reference terminated unexpectedly"), true);
     if (event->kind == RTL_DIFFTEST_COMMIT)
-      ++h->stats.commits;
+      h->stats.commits += 1 + event->n_fused;
     else if (event->kind == RTL_DIFFTEST_EXCEPTION)
       ++h->stats.exceptions;
     else
