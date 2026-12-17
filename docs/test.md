@@ -104,7 +104,29 @@ make emu GRHSIM=1 -j8
 
 `make emu-mk GRHSIM=1` stops after C++ generation. DiffTest passes `build/rtl/SimTop.fir`, its common Verilog files, generated include directory and simulation defines to one `grhsim` invocation. Add external SV files, directories or file lists with `RTL_INCLUDE`. The emitted Makefile builds the model archive under `build/grhsim-compile/model`. To reuse a model generated separately, set `GRHSIM_MODEL_DIR` to its absolute directory and provide the matching DiffTest generated sources.
 
-The adapter currently drives one clock. Waveform capture, snapshots, structural coverage and multithreaded simulation are unsupported.
+The adapter drives one clock. Structural coverage and multithreaded simulation remain unsupported. Build parallelism is independent of simulation threading.
+
+#### GRHSIM waveforms and snapshots
+
+Use a GRHSIM installation that supports `--trace-fst`, `--snapshot`, `--fst-include` and `--fst-library`. The standard build includes both debug interfaces. In a normal run no FST writer is opened and no memory transactions are recorded for snapshots. Pass `EMU_TRACE=0` or `EMU_SNAPSHOT=0` to omit a feature at build time. With an external model, match its flags and set `GRHSIM_FST_INCLUDE` and `GRHSIM_FST_LIB` if the launcher is unavailable.
+
+The following example runs the two-iteration CoreMark image, takes a single checkpoint and records a second waveform after restore.
+
+```bash
+image=ready-to-run/coremark-2-iteration.bin
+ref=ready-to-run/riscv64-nemu-interpreter-so
+GRHSIM_SNAPSHOT_CYCLE=150000 GRHSIM_SNAPSHOT_PATH="$PWD/build/guest.snapshot" \
+  ./build/emu -i "$image" --diff "$ref" --enable-snapshot \
+  --dump-wave -b 10000 -e 10003 --wave-path="$PWD/build/before.fst"
+./build/emu -i "$image" --diff "$ref" --load-snapshot="$PWD/build/guest.snapshot" \
+  --dump-wave-full -b 160000 -e 160003 --wave-path="$PWD/build/after.fst"
+```
+
+- `--dump-wave` samples after the falling edge in the inclusive model-cycle window. `--dump-wave-full` samples high then low after each evaluation, starting at twice the first captured cycle. A full trace starting at zero includes reset. FST contains ports and persistent state. Bound the window for large designs.
+- `--enable-snapshot` starts a two-slot rolling history at the first commit and captures every `SNAPSHOT_INTERVAL` seconds of host time. The emulator writes the retained slots on normal program exit, including a cycle limit. A fixed path keeps the newest checkpoint. With `GRHSIM_SNAPSHOT_CYCLE` the emulator saves once at the end of that guest tick, writes immediately and stops recording DRAM traffic. An invalid or missed tick is an error. Guest ticks and the model's `cycleCnt` can differ.
+- Default files under `$NOOP_HOME/build` include the timestamp and process ID. Use separate paths for waves, snapshots and inputs. The wave settings on the new command line apply after restore. Add `--enable-snapshot` when loading to capture another checkpoint.
+- Restore trusted local snapshots using the same executable, image, flash, RAM, reference mode, SD card and memory configuration. The snapshot includes the SD card position. Keep the external files unchanged. With DRAMsim3 the emulator reconstructs the controller from timestamped requests and responses and checks the replay. History storage grows with the number of transactions and restore time grows with elapsed ticks.
+- Snapshots target single-core, single-zone, single-buffer DPI-C DiffTest with linear RAM. Reference checking requires the KMHv2 NEMU shared object from `ready-to-run` revision `05f8ea68`. Its pending stores, LR/SC reservation and interrupt state use that revision's ABI. Runtime `--no-diff` supports checkpoints when used for both runs. Compile-time `NO_DIFF=1`, squash, fork, trace replay, footprint memory and MCSim are unsupported for snapshots. Memory mappings larger than 256 MiB require Linux `PAGEMAP_SCAN` in the headers and kernel.
 
 ### 2.2 simv (VCS Top with Verilator Backend)
 

@@ -5,9 +5,44 @@ GRHSIM_DIR := $(abspath $(BUILD_DIR)/grhsim-compile)
 GRHSIM_TARGET := $(GRHSIM_DIR)/$(EMU_ELF_NAME)
 GRHSIM_CXXFLAGS := -std=c++20 $(EMU_OPTIMIZE) -fno-strict-aliasing -Wno-psabi
 
-ifneq ($(filter-out 0,$(EMU_TRACE) $(EMU_SNAPSHOT) $(EMU_COVERAGE) $(EMU_THREADS)),)
-$(error GRHSIM does not support EMU_TRACE, EMU_SNAPSHOT, EMU_COVERAGE or EMU_THREADS)
+ifneq ($(filter-out 0,$(EMU_COVERAGE) $(EMU_THREADS)),)
+$(error GRHSIM does not support EMU_COVERAGE or EMU_THREADS)
 endif
+ifneq ($(filter-out 0 1 fst FST,$(EMU_TRACE)),)
+$(error GRHSIM supports FST only. Use EMU_TRACE=fst or EMU_TRACE=0)
+endif
+ifneq ($(filter-out 0 1,$(EMU_SNAPSHOT)),)
+$(error GRHSIM requires EMU_SNAPSHOT=1 or EMU_SNAPSHOT=0)
+endif
+
+# Keep the debug APIs in the ordinary emulator. Neither feature records
+# anything until the corresponding runtime option is supplied.
+GRHSIM_TRACE := $(if $(filter 0,$(EMU_TRACE)),0,1)
+GRHSIM_SNAPSHOT := $(if $(filter 0,$(EMU_SNAPSHOT)),0,1)
+GRHSIM_FEATURES := -DWOLVRIX_GRHSIM_WAVEFORM=$(GRHSIM_TRACE) -DWOLVRIX_GRHSIM_SNAPSHOT=$(GRHSIM_SNAPSHOT)
+GRHSIM_BACKEND := $(abspath src/test/csrc/grhsim)
+ifeq ($(GRHSIM_TRACE),1)
+GRHSIM_DEBUG_FLAGS += --trace-fst
+ifneq ($(filter-out emu-mk grhsim-gen-cpp clean clean-obj,$(MAKECMDGOALS)),)
+ifndef GRHSIM_FST_INCLUDE
+GRHSIM_FST_INCLUDE := $(shell $(GRHSIM_BIN) --fst-include)
+endif
+ifndef GRHSIM_FST_LIB
+GRHSIM_FST_LIB := $(shell $(GRHSIM_BIN) --fst-library)
+endif
+GRHSIM_FEATURES += -I$(GRHSIM_FST_INCLUDE)
+GRHSIM_LIBS += $(GRHSIM_FST_LIB)
+endif
+endif
+ifeq ($(GRHSIM_SNAPSHOT),1)
+GRHSIM_DEBUG_FLAGS += --snapshot
+GRHSIM_EXTRA_SRCS += $(GRHSIM_BACKEND)/snapshot.cpp
+endif
+ifneq ($(GRHSIM_DEBUG_FLAGS),)
+GRHSIM_LDLIBS += -lz
+endif
+GRHSIM_COMPILE := $(GRHSIM_CXXFLAGS) $(PGO_CFLAGS) $(GRHSIM_FEATURES)
+GRHSIM_LINK := $(SIM_LDFLAGS) $(PGO_LDFLAGS) $(GRHSIM_LDLIBS) -ldl -pthread
 
 .PHONY: grhsim-force grhsim-gen-cpp grhsim-build-emu emu-mk clean-obj
 grhsim-force:
@@ -24,39 +59,58 @@ GRHSIM_MODEL_DIR := $(GRHSIM_DIR)/model
 GRHSIM_INPUTS := $(RTL_DIR)/$(SIM_TOP).fir $(sort $(SIM_VSRC))
 GRHSIM_FLAGS := --cc --top-module $(SIM_TOP) --Mdir $(GRHSIM_MODEL_DIR) \
                 -I$(VSRC_DIR) -I$(GEN_VSRC_DIR) -I$(RTL_DIR) $(SIM_VFLAGS)
-GRHSIM_GENERATE := $(GRHSIM_BIN) $(GRHSIM_FLAGS) $(GRHSIM_INPUTS)
+GRHSIM_GENERATE := $(GRHSIM_BIN) $(GRHSIM_DEBUG_FLAGS) $(GRHSIM_FLAGS) $(GRHSIM_INPUTS)
 
 $(GRHSIM_DIR)/generation.args: private args := $(GRHSIM_GENERATE)
 
 $(GRHSIM_MODEL_DIR)/Makefile: $(GRHSIM_INPUTS) $(GEN_VSRC_DIR)/DifftestMacros.svh \
     $(RTL_INCLUDE) $(shell command -v $(GRHSIM_BIN)) $(GRHSIM_DIR)/generation.args
 	@printf '\n[grhsim] Generating C++ files...\n' >> $(TIMELOG)
-	$(TIME_CMD) $(GRHSIM_GENERATE)
+	WOLVRIX_GRHSIM_WAVEFORM=$(GRHSIM_TRACE) WOLVRIX_GRHSIM_SNAPSHOT=$(GRHSIM_SNAPSHOT) $(TIME_CMD) $(GRHSIM_GENERATE)
 else ifeq ($(wildcard $(GRHSIM_MODEL_DIR)/grhsim_$(SIM_TOP).hpp),)
 $(error Missing grhsim_$(SIM_TOP).hpp in GRHSIM_MODEL_DIR=$(GRHSIM_MODEL_DIR))
 endif
 
 GRHSIM_MK := $(GRHSIM_MODEL_DIR)/Makefile
 GRHSIM_LIB := $(GRHSIM_MODEL_DIR)/libgrhsim_$(SIM_TOP).a
-GRHSIM_HOST_FLAGS := $(subst \\\",\",$(EMU_CXXFLAGS)) $(GRHSIM_CXXFLAGS) \
+GRHSIM_HOST_FLAGS := $(subst \\\",\",$(EMU_CXXFLAGS)) $(GRHSIM_COMPILE) \
     -DGRHSIM -DGRHSIM_HEADER=\"grhsim_$(SIM_TOP).hpp\" -DGRHSIM_MODEL=GrhSIM_$(SIM_TOP) \
-    -I$(abspath src/test/csrc/grhsim) -I$(GRHSIM_MODEL_DIR)
-GRHSIM_HOST_SRCS := $(sort $(EMU_CXXFILES))
+    -I$(GRHSIM_BACKEND) -I$(GRHSIM_MODEL_DIR)
+GRHSIM_HOST_SRCS := $(sort $(EMU_CXXFILES) $(GRHSIM_EXTRA_SRCS))
 GRHSIM_HOST_OBJS := $(addprefix $(GRHSIM_DIR)/host/,$(notdir $(GRHSIM_HOST_SRCS:.cpp=.o)))
 
 emu-mk: grhsim-gen-cpp
 grhsim-gen-cpp: $(GRHSIM_MK)
 
 # The emitted Makefile owns the translation units. A flag change also invalidates its PCH.
-$(GRHSIM_DIR)/model.args: private args := $(GRHSIM_CXX) $(GRHSIM_CXXFLAGS) $(GRHSIM_MODEL_DIR)
-$(GRHSIM_LIB): $(GRHSIM_MK) $(GRHSIM_DIR)/model.args grhsim-force
-	$(MAKE) -C $(GRHSIM_MODEL_DIR) $(if $(filter %.args,$?),-B) \
-		CXX="$(GRHSIM_CXX)" CXXFLAGS="$(GRHSIM_CXXFLAGS)" GRHSIM_MODEL_PCH=1
+$(GRHSIM_DIR)/model.args: private args := $(GRHSIM_CXX) $(GRHSIM_COMPILE) $(GRHSIM_MODEL_DIR)
+.PHONY: grhsim-check-model
+grhsim-check-model: $(GRHSIM_MK)
+ifeq ($(GRHSIM_TRACE),1)
+	@test -f "$(GRHSIM_FST_INCLUDE)/fstapi.h" && test -s "$(GRHSIM_FST_LIB)" || \
+		{ echo "Install GRHSIM with libfst or set GRHSIM_FST_INCLUDE and GRHSIM_FST_LIB"; exit 1; }
+	@grep -q 'dump_waveform(' $(GRHSIM_MODEL_DIR)/grhsim_$(SIM_TOP).hpp || \
+		{ echo "Regenerate the GRHSIM model with --trace-fst or set EMU_TRACE=0"; exit 1; }
+else
+	@! grep -q 'dump_waveform(' $(GRHSIM_MODEL_DIR)/grhsim_$(SIM_TOP).hpp || \
+		{ echo "This model requires FST. Use EMU_TRACE=fst or regenerate without --trace-fst"; exit 1; }
+endif
+ifeq ($(GRHSIM_SNAPSHOT),1)
+	@grep -q 'save_snapshot(' $(GRHSIM_MODEL_DIR)/grhsim_$(SIM_TOP).hpp || \
+		{ echo "Regenerate the GRHSIM model with --snapshot or set EMU_SNAPSHOT=0"; exit 1; }
+else
+	@! grep -q 'save_snapshot(' $(GRHSIM_MODEL_DIR)/grhsim_$(SIM_TOP).hpp || \
+		{ echo "This model includes snapshots. Use EMU_SNAPSHOT=1 or regenerate without --snapshot"; exit 1; }
+endif
 
-$(GRHSIM_DIR)/host.args: private args := $(GRHSIM_CXX) $(GRHSIM_HOST_FLAGS) $(SIM_LDFLAGS) $(GRHSIM_HOST_SRCS)
+$(GRHSIM_LIB): $(GRHSIM_MK) $(GRHSIM_DIR)/model.args grhsim-force | grhsim-check-model
+	$(MAKE) -C $(GRHSIM_MODEL_DIR) $(if $(filter %.args,$?),-B) \
+		CXX="$(GRHSIM_CXX)" CXXFLAGS="$(GRHSIM_COMPILE)" GRHSIM_MODEL_PCH=1
+
+$(GRHSIM_DIR)/host.args: private args := $(GRHSIM_CXX) $(GRHSIM_HOST_FLAGS) $(GRHSIM_LIBS) $(GRHSIM_LINK) $(GRHSIM_HOST_SRCS)
 
 define GRHSIM_HOST_RULE
-$(GRHSIM_DIR)/host/$(notdir $(1:.cpp=.o)): $(1) $(GRHSIM_DIR)/host.args $(GRHSIM_MK)
+$(GRHSIM_DIR)/host/$(notdir $(1:.cpp=.o)): $(1) $(GRHSIM_DIR)/host.args $(GRHSIM_MK) | grhsim-check-model
 	@mkdir -p $$(@D)
 	@echo + CXX $$<
 	@$$(GRHSIM_CXX) $$(GRHSIM_HOST_FLAGS) -MMD -MP -c $$< -o $$@
@@ -64,8 +118,8 @@ endef
 $(foreach src,$(GRHSIM_HOST_SRCS),$(eval $(call GRHSIM_HOST_RULE,$(src))))
 -include $(GRHSIM_HOST_OBJS:.o=.d)
 
-$(GRHSIM_TARGET): $(GRHSIM_HOST_OBJS) $(GRHSIM_LIB) | $(SIM_EXTRA_OBJS)
-	$(GRHSIM_CXX) $^ $(SIM_LDFLAGS) -ldl -pthread -o $@
+$(GRHSIM_TARGET): $(GRHSIM_HOST_OBJS) $(GRHSIM_LIB) $(GRHSIM_LIBS) | $(SIM_EXTRA_OBJS)
+	$(GRHSIM_CXX) $^ $(GRHSIM_LINK) -o $@
 
 grhsim-build-emu: $(GRHSIM_TARGET)
 emu: grhsim-build-emu

@@ -59,6 +59,10 @@ typedef struct {
 #endif // CONFIG_DIFFTEST_AMUCTRLEVENT
 
 class Difftest {
+#ifdef GRHSIM
+  friend class GrhsimSim;
+#endif
+
 public:
   // Check whether DiffTest has produced any progress (step)
   // When batch is enabled, the stuck limit should be scaled accordingly
