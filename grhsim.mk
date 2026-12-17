@@ -56,10 +56,29 @@ $(GRHSIM_DIR)/%.args: grhsim-force
 # Setting GRHSIM_MODEL_DIR selects an already generated model.
 ifndef GRHSIM_MODEL_DIR
 GRHSIM_MODEL_DIR := $(GRHSIM_DIR)/model
+CHISEL_TARGET ?= chirrtl
+ifeq ($(CHISEL_TARGET),systemverilog)
+# The RAM generator adds modules after firtool writes filelist.f. Track the
+# complete split RTL directory, including additions and removals.
+GRHSIM_RTL := $(wildcard $(abspath $(RTL_DIR))/*.sv $(abspath $(RTL_DIR))/*.v)
+GRHSIM_FILELIST := $(GRHSIM_DIR)/rtl.f
+$(GRHSIM_FILELIST): grhsim-force $(SIM_TOP_V)
+	@mkdir -p $(@D)
+	@for f in "$(abspath $(RTL_DIR))"/*.sv "$(abspath $(RTL_DIR))"/*.v; do \
+		if test -f "$$f"; then printf '%s\n' "$$f"; fi; done > $@.tmp
+	@cmp -s $@.tmp $@ && rm $@.tmp || mv $@.tmp $@
+
+GRHSIM_INPUTS := $(GRHSIM_RTL) $(GRHSIM_FILELIST) $(sort $(SIM_VSRC))
+GRHSIM_SOURCES := $(sort $(SIM_VSRC)) -F $(GRHSIM_FILELIST)
+else ifeq ($(CHISEL_TARGET),chirrtl)
 GRHSIM_INPUTS := $(RTL_DIR)/$(SIM_TOP).fir $(sort $(SIM_VSRC))
+GRHSIM_SOURCES := $(GRHSIM_INPUTS)
+else
+$(error GRHSIM requires CHISEL_TARGET=chirrtl or CHISEL_TARGET=systemverilog)
+endif
 GRHSIM_FLAGS := --cc --top-module $(SIM_TOP) --Mdir $(GRHSIM_MODEL_DIR) \
                 -I$(VSRC_DIR) -I$(GEN_VSRC_DIR) -I$(RTL_DIR) $(SIM_VFLAGS)
-GRHSIM_GENERATE := $(GRHSIM_BIN) $(GRHSIM_DEBUG_FLAGS) $(GRHSIM_FLAGS) $(GRHSIM_INPUTS)
+GRHSIM_GENERATE := $(GRHSIM_BIN) $(GRHSIM_DEBUG_FLAGS) $(GRHSIM_FLAGS) $(GRHSIM_SOURCES)
 
 $(GRHSIM_DIR)/generation.args: private args := $(GRHSIM_GENERATE)
 

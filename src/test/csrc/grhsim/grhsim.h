@@ -97,18 +97,28 @@ private:
     dut.eval();
   }
 
+  // firtool flattens the same ports that FIRRTL exposes as bundle fields.
+  // Select by model type so GRHSIM_MODEL_DIR also works without generation flags.
+#define GRHSIM_PORT(flat, field)                                      \
+  []<class Model>(Model &model) -> auto & {                           \
+    if constexpr (requires { model.difftest_##flat; })                \
+      return model.difftest_##flat;                                   \
+    else                                                              \
+      return model.difftest__DOT__##field;                            \
+  }(dut)
+
 protected:
   unsigned get_uart_out_valid() override {
-    return dut.difftest__DOT__uart__DOT__out__DOT__valid;
+    return GRHSIM_PORT(uart_out_valid, uart__DOT__out__DOT__valid);
   }
   uint8_t get_uart_out_ch() override {
-    return dut.difftest__DOT__uart__DOT__out__DOT__ch;
+    return GRHSIM_PORT(uart_out_ch, uart__DOT__out__DOT__ch);
   }
   unsigned get_uart_in_valid() override {
-    return dut.difftest__DOT__uart__DOT__in__DOT__valid;
+    return GRHSIM_PORT(uart_in_valid, uart__DOT__in__DOT__valid);
   }
   void set_uart_in_ch(uint8_t ch) override {
-    dut.difftest__DOT__uart__DOT__in__DOT__ch = ch;
+    GRHSIM_PORT(uart_in_ch, uart__DOT__in__DOT__ch) = ch;
   }
 
 public:
@@ -202,21 +212,22 @@ public:
   }
 
   uint64_t get_difftest_exit() override {
-    return dut.difftest__DOT__exit;
+    return GRHSIM_PORT(exit, exit);
   }
   uint64_t get_difftest_step() override {
-    return dut.difftest__DOT__step;
+    return GRHSIM_PORT(step, step);
   }
   void set_perf_clean(unsigned clean) override {
-    dut.difftest__DOT__perfCtrl__DOT__clean = clean;
+    GRHSIM_PORT(perfCtrl_clean, perfCtrl__DOT__clean) = clean;
   }
   void set_perf_dump(unsigned dump) override {
-    dut.difftest__DOT__perfCtrl__DOT__dump = dump;
+    GRHSIM_PORT(perfCtrl_dump, perfCtrl__DOT__dump) = dump;
   }
   void set_log_begin(uint64_t begin) override {
-    dut.difftest__DOT__logCtrl__DOT__begin = begin;
+    GRHSIM_PORT(logCtrl_begin, logCtrl__DOT__begin) = begin;
   }
   void set_log_end(uint64_t end) override {
-    dut.difftest__DOT__logCtrl__DOT__end = end;
+    GRHSIM_PORT(logCtrl_end, logCtrl__DOT__end) = end;
   }
+#undef GRHSIM_PORT
 };

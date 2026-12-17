@@ -104,6 +104,8 @@ make emu GRHSIM=1 -j8
 
 `make emu-mk GRHSIM=1` stops after C++ generation. DiffTest passes `build/rtl/SimTop.fir`, its common Verilog files, generated include directory and simulation defines to one `grhsim` invocation. Add external SV files, directories or file lists with `RTL_INCLUDE`. The emitted Makefile builds the model archive under `build/grhsim-compile/model`. To reuse a model generated separately, set `GRHSIM_MODEL_DIR` to its absolute directory and provide the matching DiffTest generated sources.
 
+To use XiangShan's split SystemVerilog, run `make emu GRHSIM=1 CHISEL_TARGET=systemverilog -j8` in a clean build directory. DiffTest collects all `.sv` and `.v` files under `build/rtl`, including the RAM modules generated after firtool. Use a GRHSIM version supporting immediate assertions and mixed packed and array selections. The adapter recognizes either port layout when reusing a model.
+
 The adapter drives one clock. Structural coverage and multithreaded simulation remain unsupported. Build parallelism is independent of simulation threading.
 
 #### GRHSIM waveforms and snapshots
