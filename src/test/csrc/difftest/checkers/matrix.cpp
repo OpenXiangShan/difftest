@@ -119,6 +119,7 @@ static struct AmuCtrlEvent to_nemu_amu_ctrl(const DifftestAmuCtrlEvent &source) 
   target.types2 = source.types2;
   target.typed = source.typed;
   target.isfp = source.isfp;
+  target.block_scaled = source.block_scaled;
   target.base = source.base;
   target.stride = source.stride;
   target.pc = source.pc;
@@ -140,6 +141,7 @@ static void from_nemu_amu_ctrl(DifftestAmuCtrlEvent &target, const struct AmuCtr
   target.types2 = source.types2;
   target.typed = source.typed;
   target.isfp = source.isfp;
+  target.block_scaled = source.block_scaled;
   target.base = source.base;
   target.stride = source.stride;
   target.pc = source.pc;
@@ -467,8 +469,8 @@ int AmuExecChecker::commit_ready_prefix() {
 #endif // CONFIG_DIFFTEST_REPLAY \
     // Capture REF operands and install the DUT result for asynchronous MMA verification.
           amu_event_nemu = to_nemu_amu_ctrl(amu_event);
-          if (proxy->exec_amu_lazy(&amu_event_nemu, buffer->dut_result.get(), buffer->src1, buffer->src2,
-                                   buffer->src3) != 0) {
+          if (proxy->exec_amu_lazy(&amu_event_nemu, buffer->dut_result.get(), buffer->src1, buffer->src2, buffer->src3,
+                                   buffer->scale1.get(), buffer->scale2.get()) != 0) {
             printf("Failed to get REF operands for MMA verification: core %d, pc 0x%016lx\n", state->coreid,
                    amu_event.pc);
             mma_verifier->free_buffer(buffer);

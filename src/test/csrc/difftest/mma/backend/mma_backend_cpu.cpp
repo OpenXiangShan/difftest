@@ -338,11 +338,43 @@ static inline void write_u32(uint8_t *data, size_t index0, size_t index1, size_t
 template <cute_mma_model::FloatFormat Format> static bool verify_fp_mma(MmaVerificationBuffer *buffer);
 template <bool Packed> static bool verify_int_mma(MmaVerificationBuffer *buffer);
 
+static bool verify_scaled_mma(MmaVerificationBuffer *buffer) {
+  const auto &event = buffer->amu_event;
+  using cute_mma_model::ScaledFormat;
+  const auto format = static_cast<ScaledFormat>(event.types1);
+  if (!event.isfp || event.typed != Fp32 || event.types1 != event.types2 || format > ScaledFormat::MxFp8E4M3 ||
+      !buffer->scale1 || !buffer->scale2)
+    return false;
+
+  const int elems_per_byte = format <= ScaledFormat::MxInt4 ? 2 : 1;
+  const int group = cute_mma_model::scale_group_size(format);
+  const int chunk = kMmaReduceWidthBytes * elems_per_byte;
+  for (int row = 0; row < event.mtilem; ++row) {
+    const auto *a = buffer->src1 + row * kMmaSourceRowBytes;
+    const auto *sa = buffer->scale1.get() + row * kMmaScaleRowBytes;
+    for (int col = 0; col < event.mtilen; ++col) {
+      const auto *b = buffer->src2 + col * kMmaSourceRowBytes;
+      const auto *sb = buffer->scale2.get() + col * kMmaScaleRowBytes;
+      uint32_t acc = read_u32(buffer->src3, row, col, kMmaResultRowBytes);
+      for (int k = 0; k < event.mtilek; k += chunk) {
+        const int offset = k / elems_per_byte;
+        const int lanes = std::min(chunk, static_cast<int>(event.mtilek) - k);
+        acc = cute_mma_model::scaled_chunk(format, a + offset, b + offset, sa + k / group, sb + k / group, lanes,
+                                           kMmaReduceWidthBytes, acc);
+      }
+      write_u32(buffer->src3, row, col, kMmaResultRowBytes, acc);
+    }
+  }
+  return compare_mma_rows(buffer->dut_result.get(), buffer->src3, event.mtilem, event.mtilen * sizeof(uint32_t));
+}
+
 bool verify_cpu_mma(MmaVerificationBuffer *buffer) {
   if (!is_mma_32bit_result_type(buffer->amu_event.typed)) {
     return false;
   }
 
+  if (buffer->amu_event.block_scaled)
+    return verify_scaled_mma(buffer);
   if (buffer->amu_event.isfp) { // Floating-point MMA
     const MmaElementType source_type = static_cast<MmaElementType>(buffer->amu_event.types1);
     switch (source_type) {
