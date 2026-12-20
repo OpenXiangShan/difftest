@@ -240,6 +240,10 @@ Emulator::Emulator(int argc, const char *argv[])
 Emulator::~Emulator() {
   // Simulation ends here, do clean up & display jobs
 
+#if WOLVRIX_GRHSIM_COVERAGE
+  if (args.dump_coverage)
+    dut_ptr->save_coverage();
+#endif
 #if VM_COVERAGE == 1
   // we dump coverage into files at the end
   // since we are not sure when an emu will stop

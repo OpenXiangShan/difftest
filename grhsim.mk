@@ -5,8 +5,21 @@ GRHSIM_DIR := $(abspath $(BUILD_DIR)/grhsim-compile)
 GRHSIM_TARGET := $(GRHSIM_DIR)/$(EMU_ELF_NAME)
 GRHSIM_CXXFLAGS := -std=c++20 $(EMU_OPTIMIZE) -fno-strict-aliasing -Wno-psabi
 
-ifneq ($(filter-out 0,$(EMU_COVERAGE) $(EMU_THREADS)),)
-$(error GRHSIM does not support EMU_COVERAGE or EMU_THREADS)
+ifneq ($(filter-out 0,$(EMU_THREADS)),)
+$(error GRHSIM does not support EMU_THREADS)
+endif
+ifneq ($(filter-out 0 1,$(EMU_COVERAGE)),)
+$(error GRHSIM requires EMU_COVERAGE=1 or EMU_COVERAGE=0)
+endif
+ifneq ($(strip $(GRHSIM_COVERAGE_FLAGS)),)
+ifneq ($(EMU_COVERAGE),1)
+$(error GRHSIM_COVERAGE_FLAGS requires EMU_COVERAGE=1)
+endif
+endif
+ifeq ($(EMU_TRACE),0)
+ifneq ($(strip $(GRHSIM_TRACE_FLAGS)),)
+$(error GRHSIM_TRACE_FLAGS requires EMU_TRACE=fst)
+endif
 endif
 ifneq ($(filter-out 0 1 fst FST,$(EMU_TRACE)),)
 $(error GRHSIM supports FST only. Use EMU_TRACE=fst or EMU_TRACE=0)
@@ -22,7 +35,17 @@ GRHSIM_SNAPSHOT := $(if $(filter 0,$(EMU_SNAPSHOT)),0,1)
 GRHSIM_FEATURES := -DWOLVRIX_GRHSIM_WAVEFORM=$(GRHSIM_TRACE) -DWOLVRIX_GRHSIM_SNAPSHOT=$(GRHSIM_SNAPSHOT)
 GRHSIM_BACKEND := $(abspath src/test/csrc/grhsim)
 ifeq ($(GRHSIM_TRACE),1)
-GRHSIM_DEBUG_FLAGS += --trace-fst
+GRHSIM_TRACE_LEVEL ?= $(if $(filter 1,$(EMU_TRACE_ALL))$(filter --trace-all,$(GRHSIM_TRACE_FLAGS)),all,default)
+ifneq ($(words $(filter state-only default all,$(GRHSIM_TRACE_LEVEL))),1)
+$(error GRHSIM_TRACE_LEVEL must be state-only, default or all)
+endif
+ifneq ($(words $(GRHSIM_TRACE_LEVEL)),1)
+$(error Select a single GRHSIM_TRACE_LEVEL)
+endif
+GRHSIM_DEBUG_FLAGS += --trace-fst --trace-level $(GRHSIM_TRACE_LEVEL) $(GRHSIM_TRACE_FLAGS)
+ifneq ($(GRHSIM_TRACE_LEVEL),state-only)
+GRHSIM_FEATURES += -DWOLVRIX_GRHSIM_DEEP_TRACE=1
+endif
 ifneq ($(filter-out emu-mk grhsim-gen-cpp clean clean-obj,$(MAKECMDGOALS)),)
 ifndef GRHSIM_FST_INCLUDE
 GRHSIM_FST_INCLUDE := $(shell $(GRHSIM_BIN) --fst-include)
@@ -37,6 +60,10 @@ endif
 ifeq ($(GRHSIM_SNAPSHOT),1)
 GRHSIM_DEBUG_FLAGS += --snapshot
 GRHSIM_EXTRA_SRCS += $(GRHSIM_BACKEND)/snapshot.cpp
+endif
+ifeq ($(EMU_COVERAGE),1)
+GRHSIM_DEBUG_FLAGS += $(if $(strip $(GRHSIM_COVERAGE_FLAGS)),$(GRHSIM_COVERAGE_FLAGS),--coverage)
+GRHSIM_FEATURES += -DWOLVRIX_GRHSIM_COVERAGE=1
 endif
 ifneq ($(GRHSIM_DEBUG_FLAGS),)
 GRHSIM_LDLIBS += -lz
@@ -85,7 +112,7 @@ $(GRHSIM_DIR)/generation.args: private args := $(GRHSIM_GENERATE)
 $(GRHSIM_MODEL_DIR)/Makefile: $(GRHSIM_INPUTS) $(GEN_VSRC_DIR)/DifftestMacros.svh \
     $(RTL_INCLUDE) $(shell command -v $(GRHSIM_BIN)) $(GRHSIM_DIR)/generation.args
 	@printf '\n[grhsim] Generating C++ files...\n' >> $(TIMELOG)
-	WOLVRIX_GRHSIM_WAVEFORM=$(GRHSIM_TRACE) WOLVRIX_GRHSIM_SNAPSHOT=$(GRHSIM_SNAPSHOT) $(TIME_CMD) $(GRHSIM_GENERATE)
+	set -f; WOLVRIX_GRHSIM_WAVEFORM=$(GRHSIM_TRACE) WOLVRIX_GRHSIM_SNAPSHOT=$(GRHSIM_SNAPSHOT) $(TIME_CMD) $(GRHSIM_GENERATE)
 else ifeq ($(wildcard $(GRHSIM_MODEL_DIR)/grhsim_$(SIM_TOP).hpp),)
 $(error Missing grhsim_$(SIM_TOP).hpp in GRHSIM_MODEL_DIR=$(GRHSIM_MODEL_DIR))
 endif
@@ -120,6 +147,20 @@ ifeq ($(GRHSIM_SNAPSHOT),1)
 else
 	@! grep -q 'save_snapshot(' $(GRHSIM_MODEL_DIR)/grhsim_$(SIM_TOP).hpp || \
 		{ echo "This model includes snapshots. Use EMU_SNAPSHOT=1 or regenerate without --snapshot"; exit 1; }
+endif
+
+ifeq ($(GRHSIM_TRACE),1)
+ifneq ($(GRHSIM_TRACE_LEVEL),state-only)
+	@sed -n '/^class GrhSIM_$(SIM_TOP)::Debug {/,/^};/p' $(GRHSIM_MODEL_DIR)/grhsim_$(SIM_TOP).hpp | grep -q 'dump_waveform(' || \
+		{ echo "Regenerate with --trace-level $(GRHSIM_TRACE_LEVEL)"; exit 1; }
+endif
+endif
+ifeq ($(EMU_COVERAGE),1)
+	@grep -q 'write_coverage(' $(GRHSIM_MODEL_DIR)/grhsim_$(SIM_TOP).hpp || \
+		{ echo "Regenerate with --coverage or set EMU_COVERAGE=0"; exit 1; }
+else
+	@! grep -q 'write_coverage(' $(GRHSIM_MODEL_DIR)/grhsim_$(SIM_TOP).hpp || \
+		{ echo "This model includes coverage reconstruction. Use EMU_COVERAGE=1 or regenerate without coverage"; exit 1; }
 endif
 
 $(GRHSIM_LIB): $(GRHSIM_MK) $(GRHSIM_DIR)/model.args grhsim-force | grhsim-check-model

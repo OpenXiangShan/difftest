@@ -22,6 +22,18 @@ class Emulator;
 class GrhsimSim final : public Simulator {
 private:
   GRHSIM_MODEL dut;
+#if WOLVRIX_GRHSIM_COVERAGE || WOLVRIX_GRHSIM_DEEP_TRACE
+  std::unique_ptr<GRHSIM_MODEL::Debug> debug;
+  GRHSIM_MODEL::Debug &observer() {
+    if (!debug) {
+      debug = std::make_unique<GRHSIM_MODEL::Debug>(dut);
+#if WOLVRIX_GRHSIM_COVERAGE
+      debug->configure_coverage(!coverage_path.empty());
+#endif
+    }
+    return *debug;
+  }
+#endif
   bool settled = false;
 
   [[noreturn]] static void debug_error(const std::exception &error) {
@@ -30,7 +42,7 @@ private:
   }
 
   // FST truncates the file before the emulator opens the guest image.
-  static void check_debug_paths(const CommonArgs &args) {
+  static void check_debug_paths(const CommonArgs &args, const char *coverage = nullptr) {
     const char *wave = args.enable_waveform ? args.wave_path : nullptr;
     const char *save = args.enable_snapshot ? std::getenv("GRHSIM_SNAPSHOT_PATH") : nullptr;
     auto same_file = [](const char *a, const char *b) {
@@ -43,8 +55,10 @@ private:
     };
     if (same_file(wave, save) || same_file(wave, args.snapshot_path))
       throw std::runtime_error("GRHSIM waveform and snapshot paths must be different");
+    if (same_file(coverage, wave) || same_file(coverage, save) || same_file(coverage, args.snapshot_path))
+      throw std::runtime_error("GRHSIM coverage path conflicts with a waveform or snapshot");
     auto protect = [&](const char *input) {
-      if (same_file(wave, input) || same_file(save, input))
+      if (same_file(wave, input) || same_file(save, input) || same_file(coverage, input))
         throw std::runtime_error("GRHSIM debug output would overwrite an input");
     };
     for (const char *input: {args.image, args.flash_bin, args.gcpt_restore, "/proc/self/exe"})
@@ -70,7 +84,10 @@ private:
 #endif
   }
 
-#if WOLVRIX_GRHSIM_WAVEFORM || WOLVRIX_GRHSIM_SNAPSHOT
+#if WOLVRIX_GRHSIM_COVERAGE
+  std::string coverage_path;
+#endif
+#if WOLVRIX_GRHSIM_WAVEFORM || WOLVRIX_GRHSIM_SNAPSHOT || WOLVRIX_GRHSIM_COVERAGE
   static std::string debug_path(const char *extension) {
     // The standard filename only has second resolution. Concurrent runs may
     // share NOOP_HOME and start within the same second.
@@ -85,13 +102,29 @@ private:
   template <bool loading> void transfer_snapshot(Emulator &emu, const std::function<void(void *, size_t)> &transfer);
 #endif
 #if WOLVRIX_GRHSIM_WAVEFORM
+  // waveform_init creates the observer before enabling tracing.
+  void dump_waveform() {
+#if WOLVRIX_GRHSIM_DEEP_TRACE
+    debug->dump_waveform(waveform_time++);
+#else
+    dut.dump_waveform(waveform_time++);
+#endif
+  }
   uint64_t waveform_time = 0;
   bool tracing = false;
 #endif
 
   void half_cycle(bool level) {
     dut.clock = level;
+#if WOLVRIX_GRHSIM_DEBUG_HISTORY
+    if (debug) debug->eval();
+    else dut.eval();
+#elif WOLVRIX_GRHSIM_COVERAGE
+    if (coverage_path.empty()) dut.eval();
+    else debug->eval();
+#else
     dut.eval();
+#endif
     settled = true; // Retain the snapshot clock-state field.
 #ifdef GRHSIM_COMPARE_PORTS
     record_ports(dut);
@@ -123,7 +156,15 @@ protected:
   }
 
 public:
-  bool configure_debug(const CommonArgs &args) const try {
+#if WOLVRIX_GRHSIM_COVERAGE
+  void save_coverage() const try {
+    debug->write_coverage(coverage_path.c_str());
+  } catch (const std::exception &error) {
+    debug_error(error);
+  }
+#endif
+
+  bool configure_debug(const CommonArgs &args) try {
     if (args.enable_waveform && !WOLVRIX_GRHSIM_WAVEFORM)
       throw std::runtime_error("Waveform not supported. Build GRHSIM with EMU_TRACE=fst");
     if (args.enable_snapshot || args.snapshot_path) {
@@ -134,8 +175,21 @@ public:
       if (args.image_as_footprints || args.footprints_name)
         throw std::runtime_error("GRHSIM snapshots require linear RAM without footprint tracing");
     }
-    if (args.enable_waveform || args.enable_snapshot)
-      check_debug_paths(args);
+    const char *coverage = nullptr;
+#if WOLVRIX_GRHSIM_COVERAGE
+    if (args.dump_coverage) {
+      const char *path = std::getenv("GRHSIM_COVERAGE_PATH");
+      coverage_path = path && *path ? path : debug_path(".coverage.tsv");
+      observer().configure_coverage(true);
+      coverage = coverage_path.c_str();
+      if (!path || !*path) fprintf(stderr, "GRHSIM coverage output: %s\n", coverage);
+    }
+#endif
+#if WOLVRIX_GRHSIM_DEBUG_HISTORY
+    if (args.enable_waveform || args.enable_snapshot || args.snapshot_path) observer();
+#endif
+    if (args.enable_waveform || args.enable_snapshot || coverage)
+      check_debug_paths(args, coverage);
     return args.snapshot_path != nullptr;
   } catch (const std::exception &error) {
     debug_error(error);
@@ -165,7 +219,11 @@ public:
 
   void waveform_init(uint64_t cycles, const char *filename) override try {
     const std::string path = filename ? filename : debug_path(".fst");
+#if WOLVRIX_GRHSIM_DEEP_TRACE
+    observer().configure_waveform(true, path.c_str());
+#else
     dut.configure_waveform(true, path.c_str());
+#endif
     if (!dut.waveform_enabled())
       throw std::runtime_error("Cannot open GRHSIM FST waveform " + path);
     waveform_time = cycles;
@@ -186,14 +244,14 @@ public:
     half_cycle(true);
 #if WOLVRIX_GRHSIM_WAVEFORM
     if (dump && full)
-      dut.dump_waveform(waveform_time++);
+      dump_waveform();
 #endif
     memory_tick();
     step_uart();
     half_cycle(false);
 #if WOLVRIX_GRHSIM_WAVEFORM
     if (dump)
-      dut.dump_waveform(waveform_time++);
+      dump_waveform();
 #endif
   }
 
@@ -202,12 +260,12 @@ public:
     half_cycle(true);
 #if WOLVRIX_GRHSIM_WAVEFORM
     if (tracing && dump)
-      dut.dump_waveform(waveform_time++);
+      dump_waveform();
 #endif
     half_cycle(false);
 #if WOLVRIX_GRHSIM_WAVEFORM
     if (tracing && dump)
-      dut.dump_waveform(waveform_time++);
+      dump_waveform();
 #endif
     dut.reset = false;
   }

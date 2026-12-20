@@ -538,9 +538,17 @@ template <bool loading> void GrhsimSim::transfer_snapshot(Emulator &emu, const T
     throw std::runtime_error("Invalid GRHSIM snapshot clock state");
   if constexpr (loading) {
     dut.load_snapshot(transfer);
+#if WOLVRIX_GRHSIM_DEBUG_HISTORY
+    observer().transfer_history(transfer, true);
+#elif WOLVRIX_GRHSIM_COVERAGE
+    if (debug) debug->resync();
+#endif
     settled = initialized;
   } else {
     dut.save_snapshot(transfer);
+#if WOLVRIX_GRHSIM_DEBUG_HISTORY
+    observer().transfer_history(transfer, false);
+#endif
   }
 
   transfer(&emu.cycles, sizeof(emu.cycles));
