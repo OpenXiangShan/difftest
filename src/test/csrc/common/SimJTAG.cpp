@@ -22,8 +22,11 @@ int jtag_tick(unsigned char *jtag_TCK, unsigned char *jtag_TMS, unsigned char *j
   difftest_calls[perf_jtag_tick]++;
   difftest_bytes[perf_jtag_tick] += 5;
 #endif // CONFIG_DIFFTEST_PERFCNT
-  if (!enable_simjtag)
+  if (!enable_simjtag) {
+    // DPI output bits have no incoming value. Drive idle levels explicitly.
+    *jtag_TCK = *jtag_TMS = *jtag_TDI = *jtag_TRSTn = 0;
     return 0;
+  }
   if (!jtag) {
     jtag_init();
   }

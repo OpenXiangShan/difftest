@@ -2,6 +2,9 @@
 #pragma once
 
 #include GRHSIM_HEADER
+#ifdef GRHSIM_COMPARE_PORTS
+#include "ports.hpp"
+#endif
 #include "args.h"
 #include <cstdlib>
 #include <filesystem>
@@ -87,14 +90,12 @@ private:
 #endif
 
   void half_cycle(bool level) {
-    if (!settled) {
-      // Settle the initial inputs before the first rising edge.
-      dut.clock = false;
-      dut.eval();
-      settled = true;
-    }
     dut.clock = level;
     dut.eval();
+    settled = true; // Retain the snapshot clock-state field.
+#ifdef GRHSIM_COMPARE_PORTS
+    record_ports(dut);
+#endif
   }
 
   // firtool flattens the same ports that FIRRTL exposes as bundle fields.
