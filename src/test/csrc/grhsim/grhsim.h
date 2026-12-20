@@ -179,7 +179,7 @@ public:
 #if WOLVRIX_GRHSIM_COVERAGE
     if (args.dump_coverage) {
       const char *path = std::getenv("GRHSIM_COVERAGE_PATH");
-      coverage_path = path && *path ? path : debug_path(".coverage.tsv");
+      coverage_path = path && *path ? path : debug_path(".grhsim.coverage.dat");
       observer().configure_coverage(true);
       coverage = coverage_path.c_str();
       if (!path || !*path) fprintf(stderr, "GRHSIM coverage output: %s\n", coverage);

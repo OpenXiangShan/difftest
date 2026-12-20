@@ -46,7 +46,7 @@ GRHSIM_DEBUG_FLAGS += --trace-fst --trace-level $(GRHSIM_TRACE_LEVEL) $(GRHSIM_T
 ifneq ($(GRHSIM_TRACE_LEVEL),state-only)
 GRHSIM_FEATURES += -DWOLVRIX_GRHSIM_DEEP_TRACE=1
 endif
-ifneq ($(filter-out emu-mk grhsim-gen-cpp clean clean-obj,$(MAKECMDGOALS)),)
+ifneq ($(filter-out emu-mk grhsim-gen-cpp clean clean-obj coverage,$(MAKECMDGOALS)),)
 ifndef GRHSIM_FST_INCLUDE
 GRHSIM_FST_INCLUDE := $(shell $(GRHSIM_BIN) --fst-include)
 endif
@@ -188,3 +188,13 @@ emu: grhsim-build-emu
 clean-obj:
 	$(RM) $(GRHSIM_HOST_OBJS) $(GRHSIM_HOST_OBJS:.o=.d) $(GRHSIM_TARGET)
 	@if test -f "$(GRHSIM_MK)"; then $(MAKE) -C $(GRHSIM_MODEL_DIR) clean; fi
+
+# Report existing runs without regenerating RTL or moving the raw counters.
+GRHSIM_COVERAGE_BIN ?= $(GRHSIM_BIN)-coverage
+COVERAGE_DATA ?= $(wildcard $(BUILD_DIR)/*.grhsim.coverage.dat)
+COVERAGE_DIR ?= $(BUILD_DIR)/grhsim-coverage
+.PHONY: coverage
+coverage:
+	@test -n "$(strip $(COVERAGE_DATA))" || { echo "No GRHSIM data. Run emu with --dump-coverage or set COVERAGE_DATA."; exit 1; }
+	"$(GRHSIM_COVERAGE_BIN)" --annotate "$(COVERAGE_DIR)/annotated" --html "$(COVERAGE_DIR)" \
+	    $(GRHSIM_REPORT_FLAGS) $(foreach file,$(COVERAGE_DATA),"$(file)")

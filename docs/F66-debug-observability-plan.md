@@ -51,3 +51,16 @@ git -C testcase/xiangshan/difftest diff --check
 ```
 
 验收同时检查生产模型的对象代码和重定位没有因为调试开关改变。不可恢复点保留在报告中，不从百分比中静默删除。
+
+## 阶段 4 覆盖率文件与离线报告
+
+保留 GRHSIM 原始计数和显式输出路径，将默认名称改为每进程独立的
+`*.grhsim.coverage.dat`。在 grhsim.mk 增加 coverage 目标，限制默认
+输入到当前后端。报告工具在 release 仓库实现，仿真过程中不读取源码。
+通过条件是新旧报告一致、未覆盖与全量标注可切换、HTML 能离线查看。
+从 playground 执行以下测试。
+
+```sh
+make -f scripts/f66/Makefile check-adapter
+make -C grhsim-release test-coverage
+```
