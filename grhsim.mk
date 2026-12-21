@@ -46,16 +46,6 @@ GRHSIM_DEBUG_FLAGS += --trace-fst --trace-level $(GRHSIM_TRACE_LEVEL) $(GRHSIM_T
 ifneq ($(GRHSIM_TRACE_LEVEL),state-only)
 GRHSIM_FEATURES += -DWOLVRIX_GRHSIM_DEEP_TRACE=1
 endif
-ifneq ($(filter-out emu-mk grhsim-gen-cpp clean clean-obj coverage,$(MAKECMDGOALS)),)
-ifndef GRHSIM_FST_INCLUDE
-GRHSIM_FST_INCLUDE := $(shell $(GRHSIM_BIN) --fst-include)
-endif
-ifndef GRHSIM_FST_LIB
-GRHSIM_FST_LIB := $(shell $(GRHSIM_BIN) --fst-library)
-endif
-GRHSIM_FEATURES += -I$(GRHSIM_FST_INCLUDE)
-GRHSIM_LIBS += $(GRHSIM_FST_LIB)
-endif
 endif
 ifeq ($(GRHSIM_SNAPSHOT),1)
 GRHSIM_DEBUG_FLAGS += --snapshot
@@ -65,11 +55,22 @@ ifeq ($(EMU_COVERAGE),1)
 GRHSIM_DEBUG_FLAGS += $(if $(strip $(GRHSIM_COVERAGE_FLAGS)),$(GRHSIM_COVERAGE_FLAGS),--coverage)
 GRHSIM_FEATURES += -DWOLVRIX_GRHSIM_COVERAGE=1
 endif
-ifneq ($(GRHSIM_DEBUG_FLAGS),)
-GRHSIM_LDLIBS += -lz
+
+ifeq ($(GRHSIM_TRACE),1)
+ifneq ($(filter-out emu-mk grhsim-gen-cpp clean clean-obj coverage,$(MAKECMDGOALS)),)
+GRHSIM_FST_CFLAGS := $(if $(GRHSIM_FST_INCLUDE),-I$(GRHSIM_FST_INCLUDE),$(shell $(GRHSIM_BIN) --cflags))
+GRHSIM_FST_LDFLAGS := $(if $(GRHSIM_FST_LIB),$(GRHSIM_FST_LIB) -lz,$(shell $(GRHSIM_BIN) --ldflags))
+ifeq ($(and $(GRHSIM_FST_CFLAGS),$(GRHSIM_FST_LDFLAGS)),)
+$(error Cannot query $(GRHSIM_BIN) --cflags or --ldflags. Install GRHSIM or set GRHSIM_FST_INCLUDE and GRHSIM_FST_LIB)
 endif
+GRHSIM_FEATURES += $(GRHSIM_FST_CFLAGS)
+endif
+endif
+
+# Keep a single -lz after libfst. Gzip images and snapshots also use it without tracing.
+GRHSIM_DEBUG_LIBS := $(or $(GRHSIM_FST_LDFLAGS),$(if $(GRHSIM_DEBUG_FLAGS),-lz),$(filter -lz,$(SIM_LDFLAGS)))
 GRHSIM_COMPILE := $(GRHSIM_CXXFLAGS) $(PGO_CFLAGS) $(GRHSIM_FEATURES)
-GRHSIM_LINK := $(SIM_LDFLAGS) $(PGO_LDFLAGS) $(GRHSIM_LDLIBS) -ldl -pthread
+GRHSIM_LINK := $(filter-out -lz,$(SIM_LDFLAGS)) $(PGO_LDFLAGS) $(GRHSIM_LDLIBS) $(GRHSIM_DEBUG_LIBS) -ldl -pthread
 
 .PHONY: grhsim-force grhsim-gen-cpp grhsim-build-emu emu-mk clean-obj
 grhsim-force:
@@ -133,7 +134,9 @@ $(GRHSIM_DIR)/model.args: private args := $(GRHSIM_CXX) $(GRHSIM_COMPILE) $(GRHS
 .PHONY: grhsim-check-model
 grhsim-check-model: $(GRHSIM_MK)
 ifeq ($(GRHSIM_TRACE),1)
-	@test -f "$(GRHSIM_FST_INCLUDE)/fstapi.h" && test -s "$(GRHSIM_FST_LIB)" || \
+	@test -z "$(GRHSIM_FST_INCLUDE)" || test -f "$(GRHSIM_FST_INCLUDE)/fstapi.h" || \
+		{ echo "Missing fstapi.h in GRHSIM_FST_INCLUDE"; exit 1; }
+	@test -z "$(GRHSIM_FST_LIB)" || test -s "$(GRHSIM_FST_LIB)" || \
 		{ echo "Install GRHSIM with libfst or set GRHSIM_FST_INCLUDE and GRHSIM_FST_LIB"; exit 1; }
 	@grep -q 'dump_waveform(' $(GRHSIM_MODEL_DIR)/grhsim_$(SIM_TOP).hpp || \
 		{ echo "Regenerate the GRHSIM model with --trace-fst or set EMU_TRACE=0"; exit 1; }
@@ -178,8 +181,8 @@ endef
 $(foreach src,$(GRHSIM_HOST_SRCS),$(eval $(call GRHSIM_HOST_RULE,$(src))))
 -include $(GRHSIM_HOST_OBJS:.o=.d)
 
-$(GRHSIM_TARGET): $(GRHSIM_HOST_OBJS) $(GRHSIM_LIB) $(GRHSIM_LIBS) | $(SIM_EXTRA_OBJS)
-	$(GRHSIM_CXX) $^ $(GRHSIM_LINK) -o $@
+$(GRHSIM_TARGET): $(GRHSIM_HOST_OBJS) $(GRHSIM_LIB) $(GRHSIM_LIBS) $(filter %.a,$(GRHSIM_FST_LDFLAGS)) | $(SIM_EXTRA_OBJS)
+	$(GRHSIM_CXX) $(GRHSIM_HOST_OBJS) $(GRHSIM_LIB) $(GRHSIM_LIBS) $(GRHSIM_LINK) -o $@
 
 grhsim-build-emu: $(GRHSIM_TARGET)
 emu: grhsim-build-emu

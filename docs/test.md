@@ -110,7 +110,7 @@ The adapter drives one clock. Structural coverage and multithreaded simulation r
 
 #### GRHSIM waveforms and snapshots
 
-Use a GRHSIM installation that supports `--trace-fst`, `--snapshot`, `--fst-include` and `--fst-library`. The standard build includes both debug interfaces. In a normal run no FST writer is opened and no memory transactions are recorded for snapshots. Pass `EMU_TRACE=0` or `EMU_SNAPSHOT=0` to omit a feature at build time. With an external model, match its flags and set `GRHSIM_FST_INCLUDE` and `GRHSIM_FST_LIB` if the launcher is unavailable.
+Use a GRHSIM installation that supports `--trace-fst`, `--snapshot`, `--cflags` and `--ldflags`. DiffTest queries these flags to compile the model and emulator and link libfst followed by system zlib (`-lz`). Install `zlib1g-dev` on Ubuntu. The standard build includes both debug interfaces. In a normal run no FST writer is opened and no memory transactions are recorded for snapshots. Pass `EMU_TRACE=0` or `EMU_SNAPSHOT=0` to omit a feature at build time. With an external model, match its flags and set `GRHSIM_FST_INCLUDE` to the directory containing `fstapi.h` and `GRHSIM_FST_LIB` to the libfst archive if the launcher is unavailable.
 
 The following example runs the two-iteration CoreMark image, takes a single checkpoint and records a second waveform after restore.
 
