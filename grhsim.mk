@@ -100,7 +100,7 @@ GRHSIM_INPUTS := $(GRHSIM_RTL) $(GRHSIM_FILELIST) $(sort $(SIM_VSRC))
 GRHSIM_SOURCES := $(sort $(SIM_VSRC)) -F $(GRHSIM_FILELIST)
 else ifeq ($(CHISEL_TARGET),chirrtl)
 GRHSIM_INPUTS := $(RTL_DIR)/$(SIM_TOP).fir $(sort $(SIM_VSRC))
-GRHSIM_SOURCES := $(GRHSIM_INPUTS)
+GRHSIM_SOURCES := $(foreach layer,$(GRHSIM_FIRRTL_LAYERS),--firrtl-layer $(layer)) $(GRHSIM_INPUTS)
 else
 $(error GRHSIM requires CHISEL_TARGET=chirrtl or CHISEL_TARGET=systemverilog)
 endif
