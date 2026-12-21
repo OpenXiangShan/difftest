@@ -64,6 +64,11 @@ Emulator::Emulator(int argc, const char *argv[])
 #endif // VERILATOR
 
   args = parse_args(argc, argv);
+#ifdef GRHSIM
+  const bool restoring = dut_ptr->configure_debug(args);
+#else
+  constexpr bool restoring = false;
+#endif
 #ifdef VERILATOR
   Verilated::commandArgs(argc, argv); // Prepare extra args for TLMonitor
 #endif
@@ -88,7 +93,7 @@ Emulator::Emulator(int argc, const char *argv[])
   // init flash
   init_flash(args.flash_bin);
 
-  if (args.enable_waveform) {
+  if (args.enable_waveform && !restoring) {
     uint64_t waveform_clock = args.enable_waveform_full ? 2 * args.log_begin : args.log_begin;
     if (args.wave_path != NULL) {
       dut_ptr->waveform_init(waveform_clock, args.wave_path);
@@ -102,7 +107,8 @@ Emulator::Emulator(int argc, const char *argv[])
 #endif // PLUGIN_SIMFRONTEND
 
   // init core
-  reset_ncycles(args.reset_cycles);
+  if (!restoring)
+    reset_ncycles(args.reset_cycles);
 
   // init ram
   uint64_t ram_size = DEFAULT_EMU_RAM_SIZE;
@@ -160,6 +166,7 @@ Emulator::Emulator(int argc, const char *argv[])
   init_db(args.dump_db, (args.select_db != NULL), args.select_db);
 #endif
 
+#ifndef GRHSIM
   if (args.enable_snapshot || args.snapshot_path) {
     dut_ptr->snapshot_init();
 
@@ -172,6 +179,7 @@ Emulator::Emulator(int argc, const char *argv[])
 #endif // CONFIG_NO_DIFFTEST
     }
   }
+#endif
 
   // set log time range and log level
   dut_ptr->set_log_begin(args.log_begin);
@@ -213,6 +221,12 @@ Emulator::Emulator(int argc, const char *argv[])
 #endif
   }
 
+#ifdef GRHSIM
+  // Full-system restore requires initialized devices and checkers.
+  if (args.enable_snapshot || args.snapshot_path)
+    dut_ptr->init_snapshots(*this);
+#endif
+
   //check compiling options for lightSSS
   if (args.enable_fork) {
 #ifdef ENABLE_RUNAHEAD
@@ -233,6 +247,10 @@ Emulator::Emulator(int argc, const char *argv[])
 Emulator::~Emulator() {
   // Simulation ends here, do clean up & display jobs
 
+#if WOLVRIX_GRHSIM_COVERAGE
+  if (args.dump_coverage)
+    dut_ptr->save_coverage();
+#endif
 #if VM_COVERAGE == 1
   // we dump coverage into files at the end
   // since we are not sure when an emu will stop
@@ -504,7 +522,9 @@ int Emulator::tick() {
     step = dut_ptr->get_difftest_step();
   }
 
+#ifndef GRHSIM
   static uint64_t stuck_timer = 0;
+#endif
   if (step) {
     stuck_timer = 0;
   } else {
@@ -542,6 +562,9 @@ int Emulator::tick() {
 #endif // ENABLE_RUNAHEAD
 
   if (args.enable_snapshot) {
+#ifdef GRHSIM
+    dut_ptr->snapshot_tick(*this);
+#else
     static int snapshot_count = 0;
     uint32_t t = uptime();
     if (trapCode != STATE_GOODTRAP && t - lasttime_snapshot > 1000 * SNAPSHOT_INTERVAL) {
@@ -555,6 +578,7 @@ int Emulator::tick() {
         snapshot_count = 0;
       }
     }
+#endif
   }
 
 #ifdef DEBUG_TILELINK
@@ -608,6 +632,10 @@ int Emulator::is_finished() {
 }
 
 int Emulator::is_good() {
+#ifdef GRHSIM
+  if (args.enable_snapshot && !dut_ptr->finish_snapshots(cycles))
+    return false;
+#endif
   return is_good_trap();
 }
 

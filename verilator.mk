@@ -162,7 +162,7 @@ endif # ifdef PGO_WORKLOAD
 verilator-emu: $(VERILATOR_TARGET)
 verilator-emu-mk: $(VERILATOR_MK)
 
-COVERAGE_DATA ?= $(shell find $(BUILD_DIR) -maxdepth 1 -name "*.dat")
+COVERAGE_DATA ?= $(shell find $(BUILD_DIR) -maxdepth 1 -name "*.dat" ! -name "*.grhsim.coverage.dat")
 COVERAGE_DIR  ?= $(DESIGN_DIR)/$(basename $(notdir $(COVERAGE_DATA)))
 coverage:
 	@verilator_coverage --annotate $(COVERAGE_DIR) --annotate-min 1 $(COVERAGE_DATA)

@@ -58,6 +58,12 @@ EMU_COVERAGE ?=
 # optimization level for RTL simulators
 EMU_OPTIMIZE ?= -O3
 
+ifeq ($(GRHSIM),1)
+ifeq ($(GSIM),1)
+$(error GRHSIM and GSIM are mutually exclusive)
+endif
+include grhsim.mk
+else
 include verilator.mk
 include gsim.mk
 
@@ -80,3 +86,4 @@ endif
 emu-mk: verilator-emu-mk
 
 clean-obj: verilator-clean-obj gsim-clean-obj
+endif

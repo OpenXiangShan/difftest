@@ -26,7 +26,13 @@
 
 class Emulator final : public DUT {
 private:
+#ifdef GRHSIM
+  friend class GrhsimSim;
+  GrhsimSim *dut_ptr;
+  uint64_t stuck_timer = 0;
+#else
   Simulator *dut_ptr;
+#endif
 
   bool force_dump_wave = false;
   CommonArgs args;
