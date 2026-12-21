@@ -21,7 +21,7 @@
 void xdma_sim_open(int channel, bool is_host);
 void xdma_sim_close(int channel);
 void xdma_sim_axilite_open(bool is_host);
-void xdma_sim_axilite_close(bool is_host);
+void xdma_sim_axilite_close();
 void xdma_sim_workload_open(bool is_host);
 void xdma_sim_workload_close(bool is_host);
 int xdma_sim_read(int channel, char *buf, size_t size);

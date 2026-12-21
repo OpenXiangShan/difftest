@@ -176,4 +176,4 @@ vcs-clean-obj:
 	rm -f $(VCS_BUILD_DIR)/*.o $(VCS_BUILD_DIR)/*.gch $(VCS_BUILD_DIR)/*.a $(VCS_TARGET)
 
 vcs-clean:
-	rm -rf simv csrc DVEfiles simv.daidir stack.info.* ucli.key $(VCS_BUILD_DIR)
+	rm -rf simv csrc DVEfiles simv.daidir stack.info.* ucli.key $(VCS_BUILD_DIR) $(VCS_TARGET)
