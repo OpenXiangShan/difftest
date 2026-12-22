@@ -34,23 +34,30 @@ struct __attribute__((packed)) TopdownExtendedIQInfoFrame {
 };
 
 static bool get_ideal_issue_time(int idx, int entries_num, const TopdownIQInfoFrame *in) {
-  int olderCanIssueNum = 0;
-  for (int j = 0; j < entries_num; j++) {
-    if (j == idx) {
-      continue;
-    }
-    bool valid_j = in[j].valid != 0;
-    bool src_ready = valid_j && in[j].srcReady != 0;
-    bool differentFlag = in[j].robFlag != in[idx].robFlag;
-    bool compare = in[j].robIdx < in[idx].robIdx;
-    bool older = differentFlag ^ compare;
-    bool sameFutype = in[j].futype == in[idx].futype;
-    olderCanIssueNum += older && src_ready && sameFutype && in[j].issued == 0;
+  const auto &entry = in[idx];
+  if (!entry.valid) {
+    return false;
+  }
+  if (entry.issued) {
+    return true;
+  }
+  if (!entry.srcReady || !entry.pipeNum) {
+    return false;
   }
 
-  const bool valid = in[idx].valid != 0;
-  const bool src_ready = valid && in[idx].srcReady != 0;
-  return valid && ((src_ready && olderCanIssueNum < in[idx].pipeNum) || in[idx].issued);
+  // Once all issue slots are taken, additional older entries cannot change the result.
+  unsigned slots = entry.pipeNum;
+  for (int j = 0; j < entries_num; j++) {
+    const auto &other = in[j];
+    if (j == idx || !other.valid || !other.srcReady || other.issued || other.futype != entry.futype) {
+      continue;
+    }
+    const bool older = (other.robFlag != entry.robFlag) ^ (other.robIdx < entry.robIdx);
+    if (older && --slots == 0) {
+      return false;
+    }
+  }
+  return true;
 }
 
 } // namespace
