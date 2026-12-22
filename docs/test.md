@@ -145,6 +145,21 @@ As with Verilator, EMU rotates two snapshots at `SNAPSHOT_INTERVAL` (60 seconds 
 
 Choose a RAM size that fits the workload. Saving scans the entire configured range even when most pages are empty. Use a reference model with DiffTest, or build with `NO_DIFF=1`. The shared EMU code does not preserve pending reference stores or DRAMsim3 transactions. Restoring during such activity can cause a mismatch or stall. Model data is specific to each backend.
 
+#### 2.1.3 EMU structural coverage
+
+Build with `EMU_COVERAGE=1`, run with `--dump-coverage`, then generate a report. Select the same backend for the build and the report. From the design root with `NOOP_HOME` set, use one of these flows in a clean build directory.
+
+| Backend | Build | Report | Default inputs under `build/` |
+|---|---|---|---|
+| Verilator | `make emu EMU_COVERAGE=1` | `make -C difftest coverage` | `*.coverage.dat` excluding `*.grhsim.coverage.dat` |
+| GRHSIM | `make emu GRHSIM=1 EMU_COVERAGE=1 CHISEL_TARGET=chirrtl` | `make -C difftest coverage GRHSIM=1` | `*.grhsim.coverage.dat` |
+
+Run `./build/emu -i "$WORKLOAD" --diff "$REF_SO" --dump-coverage` between build and report. The report targets also work directly as `verilator-coverage` and `grhsim-coverage`. They retain the raw counters. Override the report tools with `VERILATOR_COVERAGE_BIN` or `GRHSIM_COVERAGE_BIN`. Set `COVERAGE_DATA` to a space-separated list of compatible runs and `COVERAGE_DIR` to a dedicated output directory. Use a fresh directory when changing designs.
+
+- Verilator instruments line and toggle coverage. The annotated sources and statistics go to `$NOOP_HOME/<run>.coverage` for one input or `$NOOP_HOME/verilator.coverage` for multiple inputs.
+- GRHSIM rejects `--enable-fork` before creating any counters. GRHSIM reconstructs line, branch and FSM coverage. Set `GRHSIM_COVERAGE_FLAGS="--coverage --coverage-module ALU"` to restrict collection and `GRHSIM_COVERAGE_PATH` at runtime to override the data file. The report writes `build/grhsim-coverage/coverage.json`. Add `GRHSIM_REPORT_FLAGS="--html $NOOP_HOME/build/grhsim-coverage"` for HTML only when the original sources remain accessible. FIRRTL inline Verilog can refer to temporary files removed after generation.
+
+
 ### 2.2 simv (VCS Top with Verilator Backend)
 
 Uses the VCS-style testbench interface with Verilator as the simulation engine.

@@ -21,6 +21,14 @@
 
 VerilatorSim::VerilatorSim() : dut(new VSimTop) {}
 
+#if VM_COVERAGE == 1
+void VerilatorSim::save_coverage() const {
+  const char *path = create_noop_filename(".coverage.dat");
+  Info("dump coverage data to %s...\n", path);
+  Verilated::threadContextp()->coveragep()->write(path);
+}
+#endif
+
 VerilatorSim::~VerilatorSim() {
 #if VM_TRACE == 1
   if (waveform) {

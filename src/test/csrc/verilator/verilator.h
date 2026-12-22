@@ -79,6 +79,9 @@ protected:
   }
 
 public:
+#if VM_COVERAGE == 1
+  void save_coverage() const override;
+#endif
   VerilatorSim();
   ~VerilatorSim();
 

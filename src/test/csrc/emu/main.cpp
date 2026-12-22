@@ -59,6 +59,7 @@ int main(int argc, const char *argv[]) {
     emu->tick();
   }
   bool is_good = emu->is_good();
+  is_good &= emu->flush_coverage();
   delete emu;
 
 #ifdef FUZZER_LIB

@@ -48,7 +48,7 @@ difftest/
 │       │   ├── verilator/      #   Verilator waveform & snapshot
 │       │   ├── vcs/            #   VCS backend wrapper
 │       │   ├── gsim/           #   GSIM backend wrapper
-│       │   ├── grhsim/         #   GRHSIM clock, reset and DiffTest port adapter
+│       │   ├── grhsim/         #   GRHSIM port adapter, FST and coverage writer
 │       │   ├── fpga/           #   FPGA host side
 │       │   ├── fpga_sim/       #   FPGA simulation
 │       │   └── plugin/         #   Optional plugins (spikedasm, xspdb, etc.)
@@ -104,6 +104,7 @@ difftest/
 | [`vcs.mk`](../vcs.mk) | VCS / VCS-top build flow |
 | [`fpga.mk`](../fpga.mk) | FPGA host build and release |
 | [`verilator.mk`](../verilator.mk) | Verilator compilation and coverage |
+| [`coverage.mk`](../coverage.mk) | Backend-specific structural coverage reports |
 | [`grhsim.mk`](../grhsim.mk) | Mixed FIRRTL and Verilog input, generated model archive and EMU linkage |
 
 ## Modification Guide

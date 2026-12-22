@@ -89,3 +89,5 @@ emu-mk: verilator-emu-mk
 
 clean-obj: verilator-clean-obj gsim-clean-obj
 endif
+
+include coverage.mk

@@ -19,6 +19,10 @@
 
 #include "common.h"
 
+#if (defined(VM_COVERAGE) && VM_COVERAGE) || (defined(GRHSIM_COVERAGE) && GRHSIM_COVERAGE)
+#define CONFIG_EMU_COVERAGE
+#endif
+
 #ifdef CONFIG_DIFFTEST_FAST_REF
 enum class RefMode {
   SLOW,
