@@ -95,7 +95,7 @@ Key runtime options:
 
 #### 2.1.2 GRHSIM
 
-Tested with GRHSIM v0.1.0 and Clang 22.1.2. Put [GRHSIM](https://github.com/Wolf-Tungsten/grhsim) and a recent Clang with wide `_BitInt` support on `PATH`. From XiangShan, use the regular DPI-C configuration and a clean build directory when switching designs or simulators. For Kunminghu V3, select the assertion layer and its parent performance counters.
+Tested with [GRHSIM v0.2.0](https://github.com/Wolf-Tungsten/grhsim/releases/tag/v0.2.0) and Clang 22.1.2. Put `grhsim` and a recent Clang with wide `_BitInt` support on `PATH`. From XiangShan, use the regular DPI-C configuration and a clean build directory when switching designs or simulators. For Kunminghu V3, select the assertion layer and its parent performance counters.
 
 ```bash
 make emu -j8 GRHSIM=1 CHISEL_TARGET=chirrtl GRHSIM_FIRRTL_LAYERS=Verification.Assert WITH_CHISELDB=0 WITH_CONSTANTIN=0
@@ -110,7 +110,9 @@ To reuse a **prebuilt** model, point `GRHSIM_MODEL_DIR` at a directory containin
 
 To use XiangShan's split SystemVerilog, run `make emu GRHSIM=1 CHISEL_TARGET=systemverilog -j8` in a clean build directory. DiffTest collects all `.sv` and `.v` files under `build/rtl`, including the RAM modules generated after firtool. Use a GRHSIM version supporting immediate assertions and mixed packed and array selections. The adapter recognizes either port layout when reusing a model.
 
-The adapter drives one clock on one simulation thread. Accelerator clocks, Batch, Delta, FPGA and LightSSS (`--enable-fork`) are unsupported. NutShell `dev-difftest` hardcodes SystemVerilog generation. Its raw CHIRRTL requires lowering legacy BoringUtils wiring annotations before mixed ingestion.
+The adapter drives one clock on one simulation thread. Accelerator clocks, Batch, Delta, FPGA and LightSSS (`--enable-fork`) are unsupported.
+
+NutShell `dev-difftest` at `041f6949` forces SystemVerilog in `TopMain.scala`. For mixed input, remove the fixed target in a test checkout and request `--target chirrtl`. Pass the resulting `SimTop.fir` unchanged. GRHSIM v0.2.0 handles embedded BoringUtils `SourceAnnotation` and `SinkAnnotation` records directly when each endpoint has a unique instance path.
 
 ##### GRHSIM waveforms
 
@@ -122,7 +124,9 @@ The default build includes FST support. Recording starts only when requested. Se
 
 Select `GRHSIM_TRACE_LEVEL=state-only` for ports and persistent state. The default (`default`) adds reconstructed internal signals except private names. Use `all` for private names too. Pass extra generator options through `GRHSIM_TRACE_FLAGS`, e.g. `'--trace-match *alu*'`.
 
-`--dump-wave` samples after the rising edge in the inclusive model-cycle window. `--dump-wave-full` adds the falling edge. Full traces start at twice the requested cycle and include reset when the window begins at zero. With the default 50 reset cycles, `-b 0 -e 0` produces one ordinary sample or 100 reset samples plus two guest samples. The example above produces timestamps 20000 through 20007. Bound the window for large designs.
+`--dump-wave` samples after the rising edge in the inclusive model-cycle window. `--dump-wave-full` adds the falling edge. Full traces start at twice the requested cycle and include reset when the window begins at zero. The example above produces timestamps 20000 through 20007. Bound the window for large designs.
+
+For `-b 0 -e 0`, each valid DiffTest step reporting cycle zero contributes a sample. A design can report zero for several steps. With 50 reset cycles, NutShell produced 1 ordinary sample or 102 full samples. Kunminghu V3 produced 4 or 108 respectively. Both full traces include 100 reset samples.
 
 ### 2.2 simv (VCS Top with Verilator Backend)
 
