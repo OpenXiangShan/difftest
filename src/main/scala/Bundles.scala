@@ -65,6 +65,18 @@ class ArchEvent extends DifftestBaseBundle with HasValid {
   val irToVS = Bool()
 }
 
+// One packet at the E-Trace encoder ingress, with fields used for PC reconstruction.
+class TraceExtPacket extends DifftestBaseBundle with HasValid {
+  val iaddr = UInt(64.W)
+  // Retirement length is measured in 16-bit instruction halfwords.
+  val iretire = UInt(16.W)
+  val itype = UInt(8.W)
+  // 0 denotes a 16-bit last instruction and 1 denotes a 32-bit last instruction.
+  val ilastsize = UInt(8.W)
+  // Retain the original width after extending iaddr for transport.
+  val addressWidth = UInt(8.W)
+}
+
 class InstrCommit(val numPhyRegs: Int = 32) extends DifftestBaseBundle with HasValid {
   val skip = Bool()
   val isRVC = Bool()

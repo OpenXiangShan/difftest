@@ -17,6 +17,7 @@
 #ifndef __NEMU_PROXY_H
 #define __NEMU_PROXY_H
 
+#include "checkers/trace_ext.h"
 #include "common.h"
 #include <dlfcn.h>
 #include <unistd.h>
@@ -175,6 +176,7 @@ public:
 
 #define REF_OPTIONAL(f) \
   f(ref_store_commit_hash, difftest_store_commit_hash, int, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t) \
+  f(ref_trace_ext, difftest_trace_ext, int, void*, unsigned)                                               \
   REF_EXEC_MODE(f) \
   REF_FORK(f)                                                                                     \
   f(ref_cmo_inval_begin, difftest_cmo_inval_begin, void, uint64_t)                                         \
@@ -293,6 +295,13 @@ public:
   using AbstractRefProxy::ref_cmo_inval_release;
   using AbstractRefProxy::ref_cmo_inval_written;
 #endif
+
+#ifdef CONFIG_DIFFTEST_TRACEEXT
+  TraceExtChecker trace_ext;
+
+  bool enable_trace_ext();
+  bool capture_trace_ext(RefTraceExtEvent::Kind expected, int hart, unsigned skip_size = 0);
+#endif // CONFIG_DIFFTEST_TRACEEXT
 
   inline uint64_t *arch_reg(uint8_t src, bool is_fp = false) {
     return
