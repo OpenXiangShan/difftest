@@ -176,6 +176,7 @@ public:
 
   void set_has_commit() {
     state->has_commit = true;
+    state->last_commit_cycle = get_trap_event()->cycleCnt;
   }
 
 protected:
