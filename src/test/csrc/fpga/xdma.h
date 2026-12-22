@@ -19,8 +19,8 @@
 #include "common.h"
 #include "diffstate.h"
 #include "fpga_transport.h"
+#include "host/fpga_relay.h"
 #include "mpool.h"
-#include "xdma_relay.h"
 #include <atomic>
 #include <memory>
 #include <queue>
@@ -150,7 +150,7 @@ public:
 private:
   // Main and parser stop this pipeline; receivers observe the same flag.
   std::atomic<bool> running{false};
-  std::unique_ptr<XdmaRelayClient> relay;
+  std::unique_ptr<FpgaRelayClient> relay;
   int xdma_c2h_fd[CONFIG_DMA_CHANNELS]{};
 #ifdef CONFIG_USE_XDMA_H2C
   int xdma_h2c_fd;
@@ -165,6 +165,7 @@ private:
   std::unique_ptr<MemoryIdxPool> packet_pool;
   bool fork_readers = false;
   bool batch_read = false;
+  bool use_compressed_pool = false;
   std::atomic<bool> receive_finished[CONFIG_DMA_CHANNELS]{};
   std::thread receive_thread[CONFIG_DMA_CHANNELS];
   std::thread process_thread;
