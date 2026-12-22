@@ -11,11 +11,14 @@ public:
   static constexpr unsigned wire_bytes = 544;
   static constexpr unsigned native_bytes = 768;
 
-  template <typename Emit> bool frame(const uint8_t *frame, Emit &&emit) {
+  static bool validate_header(const uint8_t *frame, uint8_t expected_seq) {
     const unsigned count = word(frame + 1);
-    if (frame[0] != wire_sequence || frame[3] != 2 || !count || count > 256 || !zero(frame + 4, frame + 32) ||
-        !zero(frame + 32 + 2 * count, frame + wire_bytes))
-      return false;
+    return frame[0] == expected_seq && frame[3] == 2 && count != 0 && count <= 256 && zero(frame + 4, frame + 32) &&
+           zero(frame + 32 + 2 * count, frame + wire_bytes);
+  }
+
+  template <typename Emit> bool decode_validated_frame(const uint8_t *frame, Emit &&emit) {
+    const unsigned count = word(frame + 1);
     ++wire_sequence;
     for (unsigned i = 0; i < count; ++i) {
       const uint16_t token = word(frame + 32 + 2 * i);
@@ -39,6 +42,12 @@ public:
       }
     }
     return true;
+  }
+
+  template <typename Emit> bool frame(const uint8_t *frame, Emit &&emit) {
+    if (!validate_header(frame, wire_sequence))
+      return false;
+    return decode_validated_frame(frame, std::forward<Emit>(emit));
   }
 
 private:
