@@ -159,7 +159,7 @@ private[topdown] object TopdownDPI {
        |  reg [ENTRY_NUM*OUT_WIDTH-1:0] dpi_out;
        |
        |`ifndef SYNTHESIS
-       |  import "DPI-C" function void $dpiFuncName(
+       |  (* grhsim_stateless *) import "DPI-C" function void $dpiFuncName(
        |    input  int unsigned entries_num,
        |    input  bit [ENTRY_NUM*INFO_WIDTH-1:0] in,
        |    output bit [ENTRY_NUM*OUT_WIDTH-1:0] out
@@ -203,7 +203,7 @@ private[topdown] object TopdownDPI {
        |  reg [ROB_ENTRY_NUM*INFO_WIDTH-1:0] dpi_out;
        |
        |`ifndef SYNTHESIS
-       |  import "DPI-C" function void $dpiFuncName(
+       |  (* grhsim_stateless *) import "DPI-C" function void $dpiFuncName(
        |    input  int unsigned iq_entries_num,
        |    input  int unsigned rob_entries_num,
        |    input  bit [IQ_ENTRY_NUM*INFO_WIDTH-1:0] in,
