@@ -17,6 +17,10 @@ package difftest.gateway
 
 import chisel3._
 import chisel3.util._
+import chisel3.probe.{define, read, Probe, ProbeValue}
+import chisel3.reflect.DataMirror
+import chisel3.util.experimental.BoringUtils
+import scala.util.DynamicVariable
 import difftest._
 import difftest.common.DifftestWiring
 import difftest.util.Delayer
@@ -168,6 +172,22 @@ object Gateway {
   private val instanceWithDelay = ListBuffer.empty[(DifftestBundle, Int)]
   private var config = GatewayConfig()
 
+  // Keep the typed event probes local to this elaboration. Unlayered tops continue
+  // to use DifftestWiring (including the two-step interface export flow).
+  private class LayerInputs(val target: layer.Layer) {
+    val events = ListBuffer.empty[UInt]
+  }
+  private val inputs = new DynamicVariable[Option[LayerInputs]](None)
+
+  def supportsLayer: Boolean = !config.isFPGA && !config.traceLoad && !config.isGSIM
+
+  private[difftest] def withLayer[T](target: layer.Layer)(body: => T): T = {
+    require(supportsLayer, "Layered Gateway does not support FPGA, trace load or GSIM")
+    inputs.withValue(Some(new LayerInputs(target)))(body)
+  }
+
+  private[difftest] def needsEndpoint: Boolean = config.needEndpoint
+  private[difftest] def hasClockGate: Boolean = config.hasClockGate
   def isFPGA: Boolean = config.isFPGA
   def isGSIM: Boolean = config.isGSIM
   def hostAxisBytes: Int = config.hostAxisBytes
@@ -215,8 +235,18 @@ object Gateway {
     dontTouch(bundle)
     if (!config.traceLoad) {
       if (config.needEndpoint) {
-        val packed = WireInit(UInt(bundle.getWidth.W), bundle.asUInt)
-        DifftestWiring.addSource(packed, s"gateway_${instanceWithDelay.length}", config.hierarchicalWiring)
+        inputs.value match {
+          case Some(in) =>
+            val event = IO(Output(Probe(UInt(bundle.getWidth.W), in.target))).suggestName(s"gateway_${in.events.size}")
+            layer.block(in.target) {
+              val packed = WireInit(UInt(bundle.getWidth.W), bundle.asUInt)
+              define(event, ProbeValue(packed))
+            }
+            in.events += event
+          case None =>
+            val packed = WireInit(UInt(bundle.getWidth.W), bundle.asUInt)
+            DifftestWiring.addSource(packed, s"gateway_${instanceWithDelay.length}", config.hierarchicalWiring)
+        }
       } else {
         val control = WireInit(0.U.asTypeOf(new GatewaySinkControl(config)))
         control.enable := true.B
@@ -244,7 +274,12 @@ object Gateway {
       } else {
         val packed = WireInit(0.U.asTypeOf(MixedVec(instances.map(gen => UInt(gen.getWidth.W)))))
         for ((data, idx) <- packed.zipWithIndex) {
-          DifftestWiring.addSink(data, s"gateway_$idx", config.hierarchicalWiring)
+          inputs.value match {
+            case Some(in) =>
+              val event = in.events(idx)
+              data := (if (DataMirror.isVisible(event)) read(event) else BoringUtils.tapAndRead(event))
+            case None => DifftestWiring.addSink(data, s"gateway_$idx", config.hierarchicalWiring)
+          }
         }
         packed.asUInt
       }
@@ -270,7 +305,8 @@ object Gateway {
     }
     sink + GatewayResult(
       cppMacros = config.cppMacros,
-      vMacros = config.vMacros,
+      vMacros = config.vMacros ++ Option
+        .when(inputs.value.isDefined && config.hasClockGate)("CONFIG_DIFFTEST_INTERNAL_CLOCKGATE"),
       cppExtModule = Some(config.isGSIM),
       exit = None,
     )

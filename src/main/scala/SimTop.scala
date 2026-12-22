@@ -30,7 +30,8 @@ import difftest.common.{
   VerilogAXI4StreamRecord,
 }
 import difftest.fpga.{DifftestMemCtrl, HostEndpoint, XDMAConfigBar, XDMAHostCtrlIO}
-import difftest.gateway.Gateway
+import difftest.gateway.{Gateway, GatewayResult}
+import chisel3.probe.{define, read, Probe, ProbeValue}
 
 class DifftestTopIO extends Bundle {
   val exit = Output(UInt(64.W))
@@ -74,6 +75,10 @@ case class DifftestMemIO(cpu: Record, mem: Option[Record] = None)
 trait HasDiffTestInterfaces extends ImplicitClock with ImplicitReset { this: RawModule =>
   def cpuName: Option[String] = None
 
+  // Construct these ports in the DUT, after its event producers have elaborated.
+  private[difftest] var gatewayPorts: Option[LayeredGateway] = None
+
+  private[difftest] def resolvedCpuName: String = cpuName.getOrElse(getClass.getName.split("\\.").last)
   private[difftest] def dutClock = implicitClock
   private[difftest] def dutReset = implicitReset
   private[difftest] def dutIOs: Seq[(String, Data)] = {
@@ -82,7 +87,8 @@ trait HasDiffTestInterfaces extends ImplicitClock with ImplicitReset { this: Raw
     }
     def memPortFilter(data: Data): Boolean = memPorts.contains(data) && DifftestModule.isFPGA
     def portFilter(port: (String, Data)): Boolean = {
-      memPortFilter(port._2) ||
+      DataMirror.hasProbeTypeModifier(port._2) ||
+      gatewayPorts.exists(_.ports.exists(_ eq port._2)) || memPortFilter(port._2) ||
       port._1.contains("bore") || // Internal port created by BoringUtils, connected to difftest only
       (port._2 match {
         case u: UARTIO => true // UART port for simulation framework, connected to difftest only
@@ -110,17 +116,68 @@ trait HasDiffTestInterfaces extends ImplicitClock with ImplicitReset { this: Raw
   def difftestMemIO: Option[DifftestMemIO] = None
 }
 
-// Top-level module for DiffTest simulation. Will be created by DifftestModule.top
-class SimTop[T <: RawModule with HasDiffTestInterfaces](cpuGen: => T, modPrefix: Option[String]) extends Module {
-  override def desiredName: String = modPrefix.getOrElse("") + super.desiredName
-  val cpu = Module(cpuGen)
-  cpu.dutClock := clock
+private[difftest] class LayeredGateway(target: layer.Layer, name: String) {
+  val refClock = Option.when(Gateway.hasClockGate)(IO(Input(Clock())))
+  val ce = Option.when(Gateway.hasClockGate)(IO(Output(Probe(Bool(), target))))
+  val step = IO(Output(Probe(UInt(64.W), target)))
+  val ports = refClock.toSeq ++ ce.toSeq :+ step
 
-  val cpuName = cpu.cpuName.getOrElse(cpu.getClass.getName.split("\\.").last)
+  layer.block(target) {
+    // The endpoint's internal assertions belong to this same layer.
+    val result = layer.elideBlocks { DifftestModule.collect(name) }
+    refClock.foreach { clk =>
+      result.refClock.get := clk
+      define(ce.get, ProbeValue(WireDefault(result.clockEnable.get)))
+    }
+    val steps = Wire(UInt(64.W))
+    steps := result.step.get
+    define(step, ProbeValue(steps))
+  }
+}
+
+// Implemented by src/test/vsrc/common/DifftestClockGate.v.
+private[difftest] class DifftestClockGate extends chisel3.experimental.ExtModule {
+  val CK = IO(Input(Clock()))
+  val E = IO(Input(Bool()))
+  val Q = IO(Output(Clock()))
+}
+
+// Top-level module for DiffTest simulation. Will be created by DifftestModule.top
+class SimTop[T <: RawModule with HasDiffTestInterfaces](
+  cpuGen: => T,
+  modPrefix: Option[String],
+  gatewayLayer: Option[layer.Layer] = None,
+) extends Module {
+  override def desiredName: String = modPrefix.getOrElse("") + super.desiredName
+  val cpu = gatewayLayer.filter(_ => Gateway.needsEndpoint) match {
+    case None => Module(cpuGen)
+    case Some(target) =>
+      layer.enable(target)
+      Gateway.withLayer(target) {
+        Module {
+          val dut = cpuGen
+          dut.gatewayPorts = Some(new LayeredGateway(target, dut.resolvedCpuName))
+          dut
+        }
+      }
+  }
+
+  val cpuName = cpu.resolvedCpuName
   val fpgaHostReset = WireInit(false.B)
   val fpgaDiffEnable = WireInit(true.B)
-  val gateway = withReset(reset.asBool || fpgaHostReset) {
-    DifftestModule.collect(cpuName)
+  // Keep the endpoint on the free-running clock so it can drain during a stall.
+  private val gate = cpu.gatewayPorts.flatMap(_.ce).map { ce =>
+    cpu.gatewayPorts.get.refClock.get := clock
+    val gate = Module(new DifftestClockGate)
+    gate.CK := clock
+    gate.E := read(ce)
+    gate
+  }
+  private val coreClock = gate.map(_.Q).getOrElse(clock)
+  cpu.dutClock := coreClock
+  val gateway = cpu.gatewayPorts match {
+    case Some(ports) => GatewayResult(step = Some(read(ports.step)))
+    case None        => withReset(reset.asBool || fpgaHostReset) { DifftestModule.collect(cpuName) }
   }
 
   // IO: difftest_*
@@ -132,7 +189,7 @@ class SimTop[T <: RawModule with HasDiffTestInterfaces](cpuGen: => T, modPrefix:
 
   prefix("difftest") {
     // Required signals for LogPerfControl
-    val timer = RegInit(0.U(64.W))
+    val timer = withClock(coreClock) { RegInit(0.U(64.W)) }
     timer := timer + 1.U
     dontTouch(timer)
 
@@ -214,7 +271,33 @@ class SimTop[T <: RawModule with HasDiffTestInterfaces](cpuGen: => T, modPrefix:
   }
 
   cpu.dutReset := (reset.asBool || fpgaHostReset).asTypeOf(cpu.dutReset)
-  cpu.connectTopIOs(difftest)
+  gate match {
+    case None    => cpu.connectTopIOs(difftest)
+    case Some(g) =>
+      // The host polls UART after the rising edge, when CE may already have changed.
+      val advanced = RegNext(g.E, false.B)
+      // Retain single-cycle host pulses across stalled cycles until the next active core edge.
+      def holdUntilTick(sig: Bool): Bool = {
+        val pending = RegInit(false.B)
+        val active = sig || pending
+        pending := active && !g.E
+        active
+      }
+      val local = Wire(new DifftestTopIO)
+      local.exit := gateway.exit.getOrElse(0.U)
+      local.step := gateway.step.getOrElse(0.U)
+      local.uart := DontCare
+      local.logCtrl := difftest.logCtrl
+      local.perfCtrl.clean := holdUntilTick(difftest.perfCtrl.clean)
+      local.perfCtrl.dump := holdUntilTick(difftest.perfCtrl.dump)
+      local.uart.in.ch := difftest.uart.in.ch
+      withClock(coreClock) { cpu.connectTopIOs(local) }
+      difftest.exit := local.exit
+      difftest.step := local.step
+      difftest.uart.out.ch := local.uart.out.ch
+      difftest.uart.out.valid := advanced && local.uart.out.valid
+      difftest.uart.in.valid := advanced && local.uart.in.valid
+  }
   cpu.dutIOs.foreach { case (name, gen) =>
     val io = IO(chiselTypeOf(gen)).suggestName(name)
     dontTouch(gen)
