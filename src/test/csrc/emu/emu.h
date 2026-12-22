@@ -26,7 +26,8 @@
 
 class Emulator final : public DUT {
 private:
-  SIMULATOR *dut_ptr;
+  Simulator *dut_ptr;
+  uint64_t stuck_timer = 0;
 
   bool force_dump_wave = false;
   CommonArgs args;

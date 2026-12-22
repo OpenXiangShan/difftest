@@ -1,23 +1,51 @@
-// SPDX-License-Identifier: MulanPSL-2.0
-#pragma once
+/***************************************************************************************
+* Copyright (c) 2026 Institute of Computing Technology, Chinese Academy of Sciences
+*
+* DiffTest is licensed under Mulan PSL v2.
+* You can use this software according to the terms and conditions of the Mulan PSL v2.
+* You may obtain a copy of Mulan PSL v2 at:
+*          http://license.coscl.org.cn/MulanPSL2
+*
+* THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+* EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+* MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+*
+* See the Mulan PSL v2 for more details.
+***************************************************************************************/
+
+#ifndef __GRHSIM_H
+#define __GRHSIM_H
 
 #include GRHSIM_HEADER
 #include "args.h"
+#ifndef CONFIG_NO_DIFFTEST
+#include "refproxy.h"
+#endif
+#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <stdexcept>
 #include <string>
 #include <unistd.h>
 
-#ifdef CONFIG_HAS_ACCELERATOR_CLOCK
+#if defined(CONFIG_HAS_ACCELERATOR_CLOCK) || defined(CONFIG_DIFFTEST_BATCH) || defined(CONFIG_DIFFTEST_DELTA) || \
+    defined(CONFIG_DIFFTEST_FPGA)
 #error "GRHSIM currently supports a single SimTop clock"
 #endif
+
+// Validate generated APIs, including external models without an emitted Makefile.
+template <class Model> constexpr bool has_waveform = requires { &Model::dump_waveform; };
+template <class Model> constexpr bool has_deep_trace = requires { &Model::Debug::dump_waveform; };
+static_assert(has_waveform<GRHSIM_MODEL> == WOLVRIX_GRHSIM_WAVEFORM, "Match EMU_TRACE to the GRHSIM model");
+static_assert(has_deep_trace<GRHSIM_MODEL> == WOLVRIX_GRHSIM_DEEP_TRACE,
+              "Match GRHSIM_TRACE_LEVEL to the GRHSIM model");
 
 class GrhsimSim final : public Simulator {
 private:
   GRHSIM_MODEL dut;
-#if WOLVRIX_GRHSIM_DEEP_TRACE
+#if WOLVRIX_GRHSIM_DEEP_TRACE || (defined(WOLVRIX_GRHSIM_DEBUG_HISTORY) && WOLVRIX_GRHSIM_DEBUG_HISTORY)
   std::unique_ptr<GRHSIM_MODEL::Debug> debug;
   GRHSIM_MODEL::Debug &observer() {
     if (!debug) {
@@ -47,7 +75,8 @@ private:
       if (same_file(wave, input))
         throw std::runtime_error("GRHSIM debug output would overwrite an input");
     };
-    for (const char *input: {args.image, args.flash_bin, args.gcpt_restore, "/proc/self/exe"})
+    for (const char *input: {args.image, args.flash_bin, args.gcpt_restore, args.instr_trace, args.cst_file,
+                             args.snapshot_path, args.trace_name, args.refdrive_trace_name, "/proc/self/exe"})
       protect(input);
 #ifdef WITH_DRAMSIM3
     protect(args.dramsim3_ini ? args.dramsim3_ini : DRAMSIM3_CONFIG);
@@ -56,17 +85,20 @@ private:
     protect(SDCARD_IMAGE);
 #endif
 #ifndef CONFIG_NO_DIFFTEST
-    extern const char *difftest_ref_so;
     protect(difftest_ref_so);
+#ifdef LINKED_REFPROXY_LIB
+    protect(LINKED_REFPROXY_LIB);
+#else
     if (!difftest_ref_so && args.enable_diff) {
-      const char *home = std::getenv("NEMU_HOME");
+      const char *home = std::getenv(REF_PROXY::home_env);
 #ifdef REF_HOME
       if (!home)
         home = REF_HOME;
 #endif
       if (home)
-        protect((std::filesystem::path(home) / "build/riscv64-nemu-interpreter-so").c_str());
+        protect((std::filesystem::path(home) / REF_PROXY::library).c_str());
     }
+#endif
 #endif
   }
 
@@ -94,7 +126,7 @@ private:
 
   void half_cycle(bool level) {
     dut.clock = level;
-#if WOLVRIX_GRHSIM_DEBUG_HISTORY
+#if defined(WOLVRIX_GRHSIM_DEBUG_HISTORY) && WOLVRIX_GRHSIM_DEBUG_HISTORY
     if (debug)
       debug->eval();
     else
@@ -129,10 +161,14 @@ protected:
   }
 
 public:
-  void configure_debug(const CommonArgs &args) try {
+  void configure_debug(const CommonArgs &args) override try {
+    if (args.enable_fork)
+      throw std::runtime_error("GRHSIM does not support LightSSS (--enable-fork)");
+    if (args.enable_waveform && args.wave_path && !*args.wave_path)
+      throw std::runtime_error("Empty GRHSIM waveform path");
     if (args.enable_waveform && !WOLVRIX_GRHSIM_WAVEFORM)
       throw std::runtime_error("Waveform not supported. Build GRHSIM with EMU_TRACE=fst");
-#if WOLVRIX_GRHSIM_DEBUG_HISTORY
+#if defined(WOLVRIX_GRHSIM_DEBUG_HISTORY) && WOLVRIX_GRHSIM_DEBUG_HISTORY
     if (args.enable_waveform)
       observer();
 #endif
@@ -161,6 +197,7 @@ public:
 #endif
     if (!dut.waveform_enabled())
       throw std::runtime_error("Cannot open GRHSIM FST waveform " + path);
+    Info("dump wave to %s...\n", path.c_str());
     waveform_time = cycles;
     tracing = true;
   } catch (const std::exception &error) {
@@ -170,22 +207,17 @@ public:
 
   void single_cycle(const std::function<void()> &memory_tick, const std::function<bool()> &should_dump,
                     const std::function<bool()> &should_dump_full) override {
-#if WOLVRIX_GRHSIM_WAVEFORM
-    // Decide both edges before DPI can advance cycleCnt. Each predicate may
-    // maintain its own cycle counter when DiffTest is compiled out.
-    const bool dump = tracing && should_dump();
-    const bool full = tracing && should_dump_full();
-#endif
     half_cycle(true);
 #if WOLVRIX_GRHSIM_WAVEFORM
-    if (dump && full)
+    // The rising edge updates the DPI cycle counter.
+    if (tracing && should_dump())
       dump_waveform();
 #endif
     memory_tick();
     step_uart();
     half_cycle(false);
 #if WOLVRIX_GRHSIM_WAVEFORM
-    if (dump)
+    if (tracing && should_dump_full())
       dump_waveform();
 #endif
   }
@@ -225,3 +257,5 @@ public:
   }
 #undef GRHSIM_PORT
 };
+
+#endif

@@ -65,6 +65,7 @@ VERILATOR_FLAGS += --threads $(EMU_THREADS) --threads-dpi all -Wno-UNOPTTHREADS
 endif
 
 ifeq ($(EMU_SNAPSHOT),1)
+VERILATOR_CXXFLAGS += -DVM_SAVABLE
 VERILATOR_FLAGS += --savable
 endif
 

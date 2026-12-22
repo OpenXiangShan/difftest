@@ -24,7 +24,8 @@ int jtag_tick(unsigned char *jtag_TCK, unsigned char *jtag_TMS, unsigned char *j
 #endif // CONFIG_DIFFTEST_PERFCNT
   if (!enable_simjtag) {
     // DPI output bits have no incoming value. Drive idle levels explicitly.
-    *jtag_TCK = *jtag_TMS = *jtag_TDI = *jtag_TRSTn = 0;
+    *jtag_TCK = *jtag_TMS = *jtag_TDI = 0;
+    *jtag_TRSTn = 1;
     return 0;
   }
   if (!jtag) {

@@ -19,6 +19,8 @@
 #include "common.h"
 #include "splitview.h"
 
+struct CommonArgs;
+
 class Simulator {
 private:
   static void report_snapshot_error(void *__restrict datap, size_t size) {
@@ -49,6 +51,7 @@ public:
   virtual void single_cycle(const std::function<void()> &memory_tick, const std::function<bool()> &should_dump,
                             const std::function<bool()> &should_dump_full) = 0;
   virtual void reset_cycle(bool dump) = 0;
+  virtual void configure_debug(const CommonArgs &) {}
   virtual void configure_clocks(uint32_t, uint32_t) {}
 
   // Append backend scheduler state at the end of the common snapshot payload.

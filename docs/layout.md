@@ -100,7 +100,7 @@ difftest/
 | File | Role |
 |------|------|
 | [`Makefile`](../Makefile) | Main entry, standalone interface generation |
-| [`emu.mk`](../emu.mk) | EMU (Verilator) build flow |
+| [`emu.mk`](../emu.mk) | EMU build options and backend selection (Verilator, GSIM, GRHSIM) |
 | [`vcs.mk`](../vcs.mk) | VCS / VCS-top build flow |
 | [`fpga.mk`](../fpga.mk) | FPGA host build and release |
 | [`verilator.mk`](../verilator.mk) | Verilator compilation and coverage |

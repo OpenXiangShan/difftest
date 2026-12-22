@@ -48,9 +48,6 @@ endif
 
 # RTL-level savable models
 EMU_SNAPSHOT ?=
-ifeq ($(EMU_SNAPSHOT),1)
-EMU_CXXFLAGS += -DVM_SAVABLE
-endif
 
 # RTL-level structural coverage (instrumented by RTL simulators)
 EMU_COVERAGE ?=
@@ -63,6 +60,11 @@ ifeq ($(GSIM),1)
 $(error GRHSIM and GSIM are mutually exclusive)
 endif
 include grhsim.mk
+emu: emu-grhsim
+emu-grhsim: grhsim-emu
+	@ln -sf $(GRHSIM_TARGET) $(EMU)
+emu-mk: grhsim-gen-cpp
+clean-obj: grhsim-clean-obj
 else
 include verilator.mk
 include gsim.mk

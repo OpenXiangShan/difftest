@@ -18,7 +18,9 @@ export REF_SO=$NOOP_HOME/ready-to-run/riscv64-nemu-interpreter-so
 
 > **Important:** run `make clean` before each build to avoid stale artifacts.
 
-### 2.1 EMU (Verilator)
+### 2.1 EMU
+
+#### 2.1.1 Verilator
 
 The most common software simulation path, using Verilator as the backend.
 
@@ -91,9 +93,9 @@ Key runtime options:
 | `--dump-wave` | Dump waveform (from `-b` cycle; requires `EMU_TRACE`) |
 | `--wave-path=FILE` | Custom waveform output path |
 
-### EMU with GRHSIM
+#### 2.1.2 GRHSIM
 
-Put [GRHSIM](https://github.com/Wolf-Tungsten/grhsim) and a recent Clang with wide `_BitInt` support on `PATH`. From XiangShan, use the regular DPI-C configuration and a clean build directory when switching designs or simulators. For Kunminghu V3, select the assertion layer and its parent performance counters.
+Tested with GRHSIM v0.1.0 and Clang 22.1.2. Put [GRHSIM](https://github.com/Wolf-Tungsten/grhsim) and a recent Clang with wide `_BitInt` support on `PATH`. From XiangShan, use the regular DPI-C configuration and a clean build directory when switching designs or simulators. For Kunminghu V3, select the assertion layer and its parent performance counters.
 
 ```bash
 make emu -j8 GRHSIM=1 CHISEL_TARGET=chirrtl GRHSIM_FIRRTL_LAYERS=Verification.Assert WITH_CHISELDB=0 WITH_CONSTANTIN=0
@@ -102,13 +104,15 @@ make emu -j8 GRHSIM=1 CHISEL_TARGET=chirrtl GRHSIM_FIRRTL_LAYERS=Verification.As
 
 `GRHSIM_FIRRTL_LAYERS` accepts space-separated paths. Omit it for designs without layers. Set `WITH_DRAMSIM3=1` and export `DRAMSIM3_HOME` to use DRAMsim3.
 
-`make emu-mk GRHSIM=1` stops after C++ generation. DiffTest passes `build/rtl/SimTop.fir`, its common Verilog files, generated include directory and simulation defines to one `grhsim` invocation. Add external SV files, directories or file lists with `RTL_INCLUDE`. The emitted Makefile builds the model archive under `build/grhsim-compile/model`. To reuse a model generated separately, set `GRHSIM_MODEL_DIR` to its absolute directory and provide the matching DiffTest generated sources.
+`make emu-mk GRHSIM=1` stops after C++ generation. DiffTest passes `build/rtl/SimTop.fir`, its common Verilog files, generated include directory and simulation defines to one `grhsim` invocation. Add external SV files, directories or file lists with `RTL_INCLUDE`. The emitted Makefile builds the model archive under `build/grhsim-compile/model`. DiffTest tracks header and library directory changes. For external `.f` lists it reruns the generator on each build so nested lists and search directories are resolved by GRHSIM.
+
+To reuse a **prebuilt** model, point `GRHSIM_MODEL_DIR` at a directory containing `grhsim_SimTop.hpp` and `libgrhsim_SimTop.a` and supply the matching DiffTest generated sources. DiffTest treats this directory as read-only, including during `clean-obj` and PGO. Build the archive separately with the emitted Makefile. Use the default local model for end-to-end `PGO_WORKLOAD` training.
 
 To use XiangShan's split SystemVerilog, run `make emu GRHSIM=1 CHISEL_TARGET=systemverilog -j8` in a clean build directory. DiffTest collects all `.sv` and `.v` files under `build/rtl`, including the RAM modules generated after firtool. Use a GRHSIM version supporting immediate assertions and mixed packed and array selections. The adapter recognizes either port layout when reusing a model.
 
-The adapter drives one clock on one simulation thread. NutShell `dev-difftest` hardcodes SystemVerilog generation. Its raw CHIRRTL requires lowering legacy BoringUtils wiring annotations before mixed ingestion.
+The adapter drives one clock on one simulation thread. Accelerator clocks, Batch, Delta, FPGA and LightSSS (`--enable-fork`) are unsupported. NutShell `dev-difftest` hardcodes SystemVerilog generation. Its raw CHIRRTL requires lowering legacy BoringUtils wiring annotations before mixed ingestion.
 
-#### GRHSIM waveforms
+##### GRHSIM waveforms
 
 The default build includes FST support. Recording starts only when requested. Set `EMU_TRACE=0` to omit tracing. DiffTest queries `grhsim --cflags` and `grhsim --ldflags` for libfst and zlib. For an external model, match its trace flags and set `GRHSIM_FST_INCLUDE` and `GRHSIM_FST_LIB` if the launcher is unavailable.
 
@@ -116,7 +120,9 @@ The default build includes FST support. Recording starts only when requested. Se
 ./build/emu -i "$WORKLOAD" --diff "$REF_SO" --dump-wave-full -b 10000 -e 10003 --wave-path="$PWD/build/guest.fst"
 ```
 
-- `--dump-wave` samples after the falling edge in the inclusive model-cycle window. `--dump-wave-full` samples high then low after each evaluation, starting at twice the first captured cycle. A full trace starting at zero includes reset. FST contains ports and persistent state. Bound the window for large designs.
+Select `GRHSIM_TRACE_LEVEL=state-only` for ports and persistent state. The default (`default`) adds reconstructed internal signals except private names. Use `all` for private names too. Pass extra generator options through `GRHSIM_TRACE_FLAGS`, e.g. `'--trace-match *alu*'`.
+
+`--dump-wave` samples after the rising edge in the inclusive model-cycle window. `--dump-wave-full` adds the falling edge. Full traces start at twice the requested cycle and include reset when the window begins at zero. With the default 50 reset cycles, `-b 0 -e 0` produces one ordinary sample or 100 reset samples plus two guest samples. The example above produces timestamps 20000 through 20007. Bound the window for large designs.
 
 ### 2.2 simv (VCS Top with Verilator Backend)
 
