@@ -35,8 +35,7 @@ void init_goldenmem() {
   if (!pmem) {
     pmem = (uint8_t *)mmap(NULL, pmem_size, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE | MAP_NORESERVE, -1, 0);
     if (pmem == (uint8_t *)MAP_FAILED) {
-      perror("allocate golden memory");
-      exit(1);
+      Info("ERROR allocating physical memory. \n");
     }
     simMemory->clone_on_demand(
         [](uint64_t offset, void *src, size_t n) { nonzero_large_memcpy(pmem + offset, src, n); }, true);
