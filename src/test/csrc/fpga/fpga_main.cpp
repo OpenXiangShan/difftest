@@ -338,6 +338,30 @@ void fpga_finish() {
   }
 #endif
 
+  // Report performance counters before transport teardown (e.g. gbus_finalize()
+  // can block several seconds closing the daemon session after the DUT traps).
+#ifdef CONFIG_DIFFTEST_PERFCNT
+  if (signal_num == 0) {
+    bool report_perfcnt = true;
+    const char *perfcnt_name = nullptr;
+#ifdef CONFIG_DIFFTEST_FAST_REF
+    if (args.enable_diff && args.ref_mode == RefMode::FAST) {
+      perfcnt_name = "FAST";
+    }
+#ifdef CONFIG_DIFFTEST_FORK_REF
+    // FAST and SLOW PerfCnt are already reported by leader/checker processes.
+    if (args.enable_diff && args.ref_mode == RefMode::FORK) {
+      report_perfcnt = false;
+    }
+#endif // CONFIG_DIFFTEST_FORK_REF
+#endif // CONFIG_DIFFTEST_FAST_REF
+    if (report_perfcnt) {
+      auto *trap = difftest[0]->get_trap_event();
+      difftest_perfcnt_finish(trap->cycleCnt, trap->instrCnt, perfcnt_name);
+    }
+  }
+#endif // CONFIG_DIFFTEST_PERFCNT
+
   // Disable the DiffTest link after receiver/worker threads stop, before
   // transport teardown and any ILA upload.
   xdma_device->fpga_io(HOST_IO_LINK_ENABLE, false);
@@ -346,23 +370,7 @@ void fpga_finish() {
   if (args.refdrive_trace_name)
     difftest_refdrive_trace_finish();
   if (signal_num == 0) {
-    bool report_perfcnt = true;
-#ifdef CONFIG_DIFFTEST_FAST_REF
-    if (args.enable_diff && args.ref_mode == RefMode::FAST) {
-      report_perfcnt = false;
-#ifdef CONFIG_DIFFTEST_PERFCNT
-      {
-        auto *trap = difftest[0]->get_trap_event();
-        difftest_perfcnt_finish(trap->cycleCnt, trap->instrCnt, "FAST");
-      }
-#endif
-    }
-#ifdef CONFIG_DIFFTEST_FORK_REF
-    if (args.enable_diff && args.ref_mode == RefMode::FORK)
-      report_perfcnt = false;
-#endif
-#endif
-    difftest_finish(report_perfcnt);
+    difftest_finish(false);
     goldenmem_finish();
     finish_device();
   }
