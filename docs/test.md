@@ -112,6 +112,8 @@ To use XiangShan's split SystemVerilog, run `make emu GRHSIM=1 CHISEL_TARGET=sys
 
 The adapter drives a single clock. Use `EMU_THREADS=8` with a GRHSIM build that supports `--threads` to generate an eight-thread model. The default (`0`) and `1` keep single-threaded generation. Stateful DPI calls run serially by default. Set `GRHSIM_THREADS_DPI=all` only if those calls are safe to run concurrently. A prebuilt archive retains its original thread count and DPI policy.
 
+For a local Kunminghu V3 build with Clang 22.1.2, try `EMU_OPTIMIZE="-O3 -march=native"` if compilation stalls at `-O3`. This avoids a slow vector optimization we observed with eight threads and `GRHSIM_THREADS_DPI=none`. The resulting binary targets the build host CPU.
+
 Accelerator clocks, Batch, Delta, FPGA and LightSSS (`--enable-fork`) are unsupported.
 
 NutShell `dev-difftest` at `041f6949` forces SystemVerilog in `TopMain.scala`. For mixed input, remove the fixed target in a test checkout and request `--target chirrtl`. Pass the resulting `SimTop.fir` unchanged. GRHSIM v0.2.0 handles embedded BoringUtils `SourceAnnotation` and `SinkAnnotation` records directly when each endpoint has a unique instance path.
