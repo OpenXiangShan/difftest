@@ -71,7 +71,10 @@ static void difftest_register_exit_handlers() {
   sigint_action.sa_handler = difftest_signal_handler;
   sigemptyset(&sigint_action.sa_mask);
   sigaction(SIGINT, &sigint_action, nullptr);
+  // GRHSIM handles SIGTERM between evaluations in the emulator loop.
+#ifndef GRHSIM
   std::signal(SIGTERM, difftest_signal_handler);
+#endif
   std::signal(SIGABRT, difftest_signal_handler);
   std::signal(SIGSEGV, difftest_signal_handler);
   std::signal(SIGBUS, difftest_signal_handler);
