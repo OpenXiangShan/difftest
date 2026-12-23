@@ -132,6 +132,19 @@ Select `GRHSIM_TRACE_LEVEL=state-only` for ports and persistent state. The defau
 
 For `-b 0 -e 0`, each valid DiffTest step reporting cycle zero contributes a sample. A design can report zero for several steps. With 50 reset cycles, NutShell produced 1 ordinary sample or 102 full samples. Kunminghu V3 produced 4 or 108 respectively. Both full traces include 100 reset samples.
 
+##### GRHSIM file snapshots
+
+Build with `GRHSIM=1 EMU_SNAPSHOT=1`. For a prebuilt model, generate it with `--snapshot`. Use the same executable, image, reference and RAM size for both runs.
+
+```bash
+./build/emu -i "$WORKLOAD" --diff "$REF_SO" --ram-size=128MB --enable-snapshot
+./build/emu -i "$WORKLOAD" --diff "$REF_SO" --ram-size=128MB --load-snapshot="$SNAPSHOT"
+```
+
+As with Verilator, EMU rotates two snapshots at `SNAPSHOT_INTERVAL` (60 seconds by default). It writes them on abnormal exit and periodically saves the first slot. Use the printed `.snapshot.gz` path for `SNAPSHOT`. A short successful run may produce no file.
+
+Choose a RAM size that fits the workload. Saving scans the entire configured range even when most pages are empty. Use a reference model with DiffTest, or build with `NO_DIFF=1`. The shared EMU code does not preserve pending reference stores or DRAMsim3 transactions. Restoring during such activity can cause a mismatch or stall. Model data is specific to each backend.
+
 ### 2.2 simv (VCS Top with Verilator Backend)
 
 Uses the VCS-style testbench interface with Verilator as the simulation engine.

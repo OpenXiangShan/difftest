@@ -21,8 +21,8 @@ GRHSIM_DIR := $(abspath $(BUILD_DIR)/grhsim-compile)
 GRHSIM_TARGET := $(GRHSIM_DIR)/$(EMU_ELF_NAME)
 GRHSIM_CXXFLAGS := -std=c++20 $(EMU_OPTIMIZE) -fno-strict-aliasing -Wno-psabi
 
-ifneq ($(filter-out 0,$(EMU_SNAPSHOT) $(EMU_COVERAGE)),)
-$(error GRHSIM does not support EMU_SNAPSHOT or EMU_COVERAGE)
+ifneq ($(filter-out 0,$(EMU_COVERAGE)),)
+$(error GRHSIM does not support EMU_COVERAGE)
 endif
 ifeq ($(EMU_TRACE),0)
 ifneq ($(strip $(GRHSIM_TRACE_FLAGS)),)
@@ -32,8 +32,16 @@ endif
 ifneq ($(filter-out 0 1 fst FST,$(EMU_TRACE)),)
 $(error GRHSIM supports FST only. Use EMU_TRACE=fst or EMU_TRACE=0)
 endif
+ifneq ($(filter-out 0 1,$(EMU_SNAPSHOT)),)
+$(error GRHSIM requires EMU_SNAPSHOT=1 or EMU_SNAPSHOT=0)
+endif
 GRHSIM_TRACE := $(if $(filter 0,$(EMU_TRACE)),0,1)
 GRHSIM_FEATURES := -DGRHSIM_WAVEFORM=$(GRHSIM_TRACE)
+GRHSIM_SNAPSHOT := $(if $(filter 1,$(EMU_SNAPSHOT)),1,0)
+GRHSIM_FEATURES += -DGRHSIM_SNAPSHOT=$(GRHSIM_SNAPSHOT)
+ifeq ($(GRHSIM_SNAPSHOT),1)
+GRHSIM_DEBUG_FLAGS += --snapshot
+endif
 GRHSIM_BACKEND := $(abspath src/test/csrc/grhsim)
 ifeq ($(GRHSIM_TRACE),1)
 GRHSIM_TRACE_LEVEL ?= $(if $(filter 1,$(EMU_TRACE_ALL))$(filter --trace-all,$(GRHSIM_TRACE_FLAGS)),all,default)

@@ -19,6 +19,12 @@
 
 #include GRHSIM_HEADER
 #include "args.h"
+#if GRHSIM_SNAPSHOT
+#include "compress.h"
+#include "ram.h"
+#include <sys/mman.h>
+#include <zlib.h>
+#endif
 #ifndef CONFIG_NO_DIFFTEST
 #include "refproxy.h"
 #endif
@@ -40,12 +46,27 @@
 template <class Model> constexpr bool has_waveform = requires { &Model::dump_waveform; };
 template <class Model> constexpr bool has_deep_trace = requires { &Model::Debug::dump_waveform; };
 template <class Model> constexpr bool has_debug_history = requires { &Model::Debug::transfer_history; };
+template <class Model>
+constexpr bool has_snapshot = requires {
+  &Model::save_snapshot;
+  &Model::load_snapshot;
+};
 static_assert(has_waveform<GRHSIM_MODEL> == GRHSIM_WAVEFORM, "Match EMU_TRACE to the GRHSIM model");
 static_assert(has_deep_trace<GRHSIM_MODEL> == GRHSIM_DEEP_TRACE, "Match GRHSIM_TRACE_LEVEL to the GRHSIM model");
+static_assert(has_snapshot<GRHSIM_MODEL> == GRHSIM_SNAPSHOT, "Match EMU_SNAPSHOT to the GRHSIM model");
 
 class GrhsimSim final : public Simulator {
 private:
   GRHSIM_MODEL dut;
+#if GRHSIM_SNAPSHOT
+  // Match Verilator's two rolling slots. Only nonzero words need backing pages.
+  struct Slot {
+    std::string path;
+    std::shared_ptr<uint8_t> data;
+    size_t used = 0;
+  } slots[2];
+  int next_slot = 0;
+#endif
 #if GRHSIM_DEEP_TRACE
   std::unique_ptr<GRHSIM_MODEL::Debug> debug;
   GRHSIM_MODEL::Debug &observer() {
@@ -54,6 +75,12 @@ private:
     }
     return *debug;
   }
+#if GRHSIM_SNAPSHOT
+  static void transfer_history(auto &debug, auto &transfer, bool loading) {
+    if constexpr (requires { debug->transfer_history(transfer, loading); })
+      debug->transfer_history(transfer, loading);
+  }
+#endif
 #endif
 
   [[noreturn]] static void debug_error(const std::exception &error) {
@@ -103,7 +130,7 @@ private:
 #endif
   }
 
-#if GRHSIM_WAVEFORM
+#if GRHSIM_WAVEFORM || GRHSIM_SNAPSHOT
   static std::string debug_path(const char *extension) {
     // The standard filename only has second resolution. Concurrent runs may
     // share NOOP_HOME and start within the same second.
@@ -161,7 +188,82 @@ protected:
   }
 
 public:
+#if GRHSIM_SNAPSHOT
+  void snapshot_init() override {
+#if GRHSIM_DEEP_TRACE
+    if constexpr (has_debug_history<GRHSIM_MODEL>)
+      observer();
+#endif
+  }
+
+  std::function<void(void *, size_t)> snapshot_take() override {
+    auto &slot = slots[next_slot];
+    next_slot ^= 1;
+    slot = {};
+    slot.path = debug_path(".snapshot.gz");
+    const size_t capacity = 3 * simMemory->get_size();
+    void *buffer = mmap(nullptr, capacity, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE | MAP_NORESERVE, -1, 0);
+    if (buffer == MAP_FAILED)
+      throw std::runtime_error("Cannot allocate GRHSIM snapshot");
+    slot.data.reset(static_cast<uint8_t *>(buffer), [capacity](uint8_t *p) { munmap(p, capacity); });
+    auto write = [&slot, capacity](void *data, size_t size) {
+      if (size > capacity - slot.used)
+        throw std::runtime_error("GRHSIM snapshot exceeds buffer");
+      nonzero_large_memcpy(slot.data.get() + slot.used, data, size);
+      slot.used += size;
+    };
+    dut.save_snapshot(write);
+#if GRHSIM_DEEP_TRACE
+    transfer_history(debug, write, false);
+#endif
+    return write;
+  }
+
+  void snapshot_save(int index) noexcept override {
+    for (int i = 0; i < 2; ++i) {
+      auto &slot = slots[i];
+      if (!slot.used || (index >= 0 && index != i))
+        continue;
+      auto file = gzopen(slot.path.c_str(), "wb1");
+      if (!file) {
+        fprintf(stderr, "GRHSIM: cannot open snapshot %s\n", slot.path.c_str());
+        continue;
+      }
+      auto written = gzfwrite(slot.data.get(), 1, slot.used, file);
+      if (gzclose(file) != Z_OK || written != slot.used) {
+        fprintf(stderr, "GRHSIM: cannot write snapshot %s\n", slot.path.c_str());
+        continue;
+      }
+      Info("save snapshot to %s...\n", slot.path.c_str());
+      slot = {};
+    }
+  }
+
+  std::function<void(void *, size_t)> snapshot_load(const char *path) override {
+    std::shared_ptr<gzFile_s> file(gzopen(path, "rb"), gzclose);
+    if (!file)
+      throw std::runtime_error("Cannot open GRHSIM snapshot");
+    auto read = [file](void *data, size_t size) {
+      if (gzfread(data, 1, size, file.get()) != size)
+        throw std::runtime_error("Truncated GRHSIM snapshot");
+    };
+    dut.load_snapshot(read);
+#if GRHSIM_DEEP_TRACE
+    transfer_history(debug, read, true);
+#endif
+    return read;
+  }
+#endif
+
   void configure_debug(const CommonArgs &args) override try {
+    if (args.enable_snapshot || args.snapshot_path) {
+      if (!GRHSIM_SNAPSHOT)
+        throw std::runtime_error("Snapshot not supported. Build GRHSIM with EMU_SNAPSHOT=1");
+#ifndef CONFIG_NO_DIFFTEST
+      if (!args.enable_diff)
+        throw std::runtime_error("File snapshots require a reference model or a NO_DIFF=1 build");
+#endif
+    }
     if (args.enable_fork)
       throw std::runtime_error("GRHSIM does not support LightSSS (--enable-fork)");
     if (args.enable_waveform && args.wave_path && !*args.wave_path)
