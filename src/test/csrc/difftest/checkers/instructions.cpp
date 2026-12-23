@@ -16,8 +16,6 @@
 
 #include "checkers.h"
 #include "dut.h"
-#include "flash.h"
-#include "ram.h"
 
 bool FirstInstrCommitChecker::get_valid(const DifftestInstrCommit &probe) {
   return !state->has_commit && probe.valid;
@@ -28,9 +26,7 @@ void FirstInstrCommitChecker::clear_valid(DifftestInstrCommit &probe) {
 }
 
 void FirstInstrCommitChecker::init_ref(RefProxy &proxy, const DiffTestRegState &regs) {
-  proxy.flash_init((const uint8_t *)flash_dev.base, flash_dev.img_size, flash_dev.img_path);
-  simMemory->clone_on_demand(
-      [&proxy](uint64_t offset, void *src, size_t n) { proxy.mem_init(PMEM_BASE + offset, src, n, DUT_TO_REF); }, true);
+  proxy.sync_initial_mem();
   proxy.regcpy(&regs, FIRST_INST_ADDRESS);
 }
 
