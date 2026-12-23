@@ -21,9 +21,6 @@ GRHSIM_DIR := $(abspath $(BUILD_DIR)/grhsim-compile)
 GRHSIM_TARGET := $(GRHSIM_DIR)/$(EMU_ELF_NAME)
 GRHSIM_CXXFLAGS := -std=c++20 $(EMU_OPTIMIZE) -fno-strict-aliasing -Wno-psabi
 
-ifneq ($(filter-out 0,$(EMU_THREADS)),)
-$(error GRHSIM does not support EMU_THREADS)
-endif
 ifneq ($(filter-out 0,$(EMU_SNAPSHOT) $(EMU_COVERAGE)),)
 $(error GRHSIM does not support EMU_SNAPSHOT or EMU_COVERAGE)
 endif
@@ -103,6 +100,10 @@ $(error GRHSIM requires CHISEL_TARGET=chirrtl or CHISEL_TARGET=systemverilog)
 endif
 GRHSIM_FLAGS := --cc --top-module $(SIM_TOP) --Mdir $(GRHSIM_MODEL_DIR) \
                 +define+GRHSIM -I$(VSRC_DIR) -I$(GEN_VSRC_DIR) -I$(RTL_DIR) $(SIM_VFLAGS)
+ifneq ($(filter-out 0 1,$(EMU_THREADS)),)
+GRHSIM_THREADS_DPI ?= none
+GRHSIM_FLAGS += --threads $(EMU_THREADS) --threads-dpi $(GRHSIM_THREADS_DPI)
+endif
 GRHSIM_GENERATE := $(GRHSIM_BIN) $(GRHSIM_DEBUG_FLAGS) $(GRHSIM_FLAGS) $(GRHSIM_SOURCES)
 
 # The launcher does not emit a depfile. Track the search directories too,

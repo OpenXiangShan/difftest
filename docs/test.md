@@ -38,7 +38,7 @@ Optional build flags:
 | `NO_DIFF=1` | Compile without difftest support |
 | `EMU_TRACE=1` | Enable VCD waveform dump support |
 | `EMU_TRACE=fst` | Enable FST waveform dump support (smaller files) |
-| `EMU_THREADS=<n>` | Multi-threaded Verilator simulation |
+| `EMU_THREADS=<n>` | Multi-threaded Verilator or GRHSIM simulation |
 | `DIFFTEST_QUERY=1` | Enable Query DB (SQLite) support |
 | `DIFFTEST_PERFCNT=1` | Enable performance counters |
 | `MMA_BACKEND=cpu\|cuda` | Select the software MMA reference backend (default: `cpu`) |
@@ -110,7 +110,9 @@ To reuse a **prebuilt** model, point `GRHSIM_MODEL_DIR` at a directory containin
 
 To use XiangShan's split SystemVerilog, run `make emu GRHSIM=1 CHISEL_TARGET=systemverilog -j8` in a clean build directory. DiffTest collects all `.sv` and `.v` files under `build/rtl`, including the RAM modules generated after firtool. Use a GRHSIM version supporting immediate assertions and mixed packed and array selections. The adapter recognizes either port layout when reusing a model.
 
-The adapter drives one clock on one simulation thread. Accelerator clocks, Batch, Delta, FPGA and LightSSS (`--enable-fork`) are unsupported.
+The adapter drives a single clock. Use `EMU_THREADS=8` with a GRHSIM build that supports `--threads` to generate an eight-thread model. The default (`0`) and `1` keep single-threaded generation. Stateful DPI calls run serially by default. Set `GRHSIM_THREADS_DPI=all` only if those calls are safe to run concurrently. A prebuilt archive retains its original thread count and DPI policy.
+
+Accelerator clocks, Batch, Delta, FPGA and LightSSS (`--enable-fork`) are unsupported.
 
 NutShell `dev-difftest` at `041f6949` forces SystemVerilog in `TopMain.scala`. For mixed input, remove the fixed target in a test checkout and request `--target chirrtl`. Pass the resulting `SimTop.fir` unchanged. GRHSIM v0.2.0 handles embedded BoringUtils `SourceAnnotation` and `SinkAnnotation` records directly when each endpoint has a unique instance path.
 
