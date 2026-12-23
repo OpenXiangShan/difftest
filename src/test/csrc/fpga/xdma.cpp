@@ -121,7 +121,7 @@ FpgaXdma::~FpgaXdma() {
   }
   xdma_sim_workload_close(true);
   xdma_sim_h2c_close(0);
-  xdma_sim_axilite_close(true);
+  xdma_sim_axilite_close();
 #endif // FPGA_SIM
 }
 

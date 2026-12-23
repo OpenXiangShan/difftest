@@ -151,6 +151,13 @@ public:
     return to_copy;
   }
 
+  bool ready() {
+    pthread_mutex_lock(&shm_ptr->lock);
+    bool r = shm_ptr->read_waiting && shm_ptr->write_size < shm_ptr->read_size;
+    pthread_mutex_unlock(&shm_ptr->lock);
+    return r;
+  }
+
   int write(const char *buf, unsigned char tlast, size_t size) {
     pthread_mutex_lock(&shm_ptr->lock);
     while (!shm_ptr->read_waiting) {
@@ -217,32 +224,22 @@ public:
     return size;
   }
 
-  bool wait(char *buf, uint64_t *tkeep, uint8_t *tlast, size_t size, volatile bool *stop) {
+  bool try_pop(char *buf, uint64_t *tkeep, uint8_t *tlast, size_t size) {
     assert(size <= BUFFER_SIZE);
     pthread_mutex_lock(&shm_ptr->lock);
-    while (!shm_ptr->data_valid && !*stop) {
-      pthread_cond_wait(&shm_ptr->write_cond, &shm_ptr->lock);
-    }
-    if (*stop) {
+    if (!shm_ptr->data_valid) {
       pthread_mutex_unlock(&shm_ptr->lock);
       return false;
     }
 
-    size_t to_copy = size < (size_t)shm_ptr->write_size ? size : (size_t)shm_ptr->write_size;
-    memcpy(buf, shm_ptr->buffer, to_copy);
+    assert((size_t)shm_ptr->write_size == size);
+    memcpy(buf, shm_ptr->buffer, size);
     *tkeep = shm_ptr->tkeep;
     *tlast = shm_ptr->tlast;
     shm_ptr->data_valid = false;
     pthread_cond_broadcast(&shm_ptr->read_cond);
     pthread_mutex_unlock(&shm_ptr->lock);
-    return to_copy == size;
-  }
-
-  void notify() {
-    pthread_mutex_lock(&shm_ptr->lock);
-    pthread_cond_broadcast(&shm_ptr->read_cond);
-    pthread_cond_broadcast(&shm_ptr->write_cond);
-    pthread_mutex_unlock(&shm_ptr->lock);
+    return true;
   }
 };
 
@@ -301,14 +298,11 @@ public:
     return 0;
   }
 
-  int wait(bool *is_read, uint32_t *addr, uint32_t *data, uint8_t *strb, volatile bool *stop) {
+  bool try_pop(bool *is_read, uint32_t *addr, uint32_t *data, uint8_t *strb) {
     pthread_mutex_lock(&shm_ptr->lock);
-    while ((!shm_ptr->valid || shm_ptr->done) && !*stop) {
-      pthread_cond_wait(&shm_ptr->write_cond, &shm_ptr->lock);
-    }
-    if (*stop) {
+    if (!shm_ptr->valid || shm_ptr->done) {
       pthread_mutex_unlock(&shm_ptr->lock);
-      return 0;
+      return false;
     }
 
     *is_read = shm_ptr->is_read;
@@ -316,20 +310,13 @@ public:
     *data = shm_ptr->data;
     *strb = shm_ptr->strb;
     pthread_mutex_unlock(&shm_ptr->lock);
-    return 1;
+    return true;
   }
 
   void complete(uint32_t read_data = 0) {
     pthread_mutex_lock(&shm_ptr->lock);
     shm_ptr->read_data = read_data;
     shm_ptr->done = true;
-    pthread_cond_broadcast(&shm_ptr->done_cond);
-    pthread_mutex_unlock(&shm_ptr->lock);
-  }
-
-  void notify() {
-    pthread_mutex_lock(&shm_ptr->lock);
-    pthread_cond_signal(&shm_ptr->write_cond);
     pthread_cond_broadcast(&shm_ptr->done_cond);
     pthread_mutex_unlock(&shm_ptr->lock);
   }
@@ -420,11 +407,6 @@ xdma_axilite_sim *axilite_sim = nullptr;
 xdma_workload_sim *workload_sim = nullptr;
 static pthread_mutex_t xsim_lock = PTHREAD_MUTEX_INITIALIZER;
 
-#ifndef FPGA_HOST
-static void xdma_axilite_stop_thread();
-static void xdma_h2c_stop_thread();
-#endif // FPGA_HOST
-
 void xdma_sim_open(int channel, bool is_host) {
   pthread_mutex_lock(&xsim_lock);
   if (xsim[channel] == nullptr) {
@@ -457,9 +439,6 @@ void xdma_sim_h2c_open(int channel, bool is_host) {
 }
 
 void xdma_sim_h2c_close(int channel) {
-#ifndef FPGA_HOST
-  xdma_h2c_stop_thread();
-#endif // FPGA_HOST
   pthread_mutex_lock(&xsim_lock);
   delete h2c_sim[channel];
   h2c_sim[channel] = nullptr;
@@ -478,12 +457,7 @@ void xdma_sim_axilite_open(bool is_host) {
   pthread_mutex_unlock(&xsim_lock);
 }
 
-void xdma_sim_axilite_close(bool is_host) {
-#ifndef FPGA_HOST
-  if (!is_host) {
-    xdma_axilite_stop_thread();
-  }
-#endif // FPGA_HOST
+void xdma_sim_axilite_close() {
   pthread_mutex_lock(&xsim_lock);
   delete axilite_sim;
   axilite_sim = nullptr;
@@ -539,128 +513,64 @@ extern "C" void v_xdma_c2h_write(uint8_t channel, const char *axi_tdata, uint8_t
 }
 
 #ifndef FPGA_HOST
-static svScope axilite_scope = nullptr;
-static svScope h2c_scope = nullptr;
-static pthread_t axilite_thread;
-static pthread_t h2c_thread;
-static bool axilite_thread_started = false;
-static bool h2c_thread_started = false;
-static volatile bool axilite_thread_stop = false;
-static volatile bool h2c_thread_stop = false;
-
-extern "C" void v_xdma_axilite_write(uint32_t addr, uint32_t data, uint8_t strb, uint8_t *accepted);
-extern "C" void v_xdma_axilite_read(uint32_t addr, uint32_t *data, uint8_t *accepted);
-extern "C" void v_xdma_h2c_write(const svBitVecVal *axi_tdata, uint64_t axi_tkeep, svBit axi_tlast, uint8_t *accepted);
-
-static void *xdma_h2c_thread_main(void *) {
-  xdma_sim_h2c_open(0, false);
-  while (!h2c_thread_stop) {
-    svBitVecVal data[(CONFIG_DIFFTEST_HOST_AXIS_BYTES + sizeof(svBitVecVal) - 1) / sizeof(svBitVecVal)] = {};
-    uint64_t tkeep = 0;
-    uint8_t tlast = 0;
-    if (!h2c_sim[0]->wait(reinterpret_cast<char *>(data), &tkeep, &tlast, CONFIG_DIFFTEST_HOST_AXIS_BYTES,
-                          &h2c_thread_stop)) {
-      continue;
-    }
-
-    uint8_t accepted = 0;
-    while (!accepted && !h2c_thread_stop) {
-      svSetScope(h2c_scope);
-      v_xdma_h2c_write(data, tkeep, tlast, &accepted);
-      if (!accepted) {
-        usleep(1000);
-      }
-    }
+template <typename T, typename OpenFn> static inline T *ensure_sim_open(T *&ptr, OpenFn open_fn) {
+  if (ptr == nullptr) {
+    open_fn();
   }
-  return nullptr;
+  return ptr;
 }
 
-static void *xdma_axilite_thread_main(void *) {
-  xdma_sim_axilite_open(false);
-  while (!axilite_thread_stop) {
-    bool is_read = false;
-    uint32_t addr = 0;
-    uint32_t data = 0;
-    uint8_t strb = 0;
-    if (!axilite_sim->wait(&is_read, &addr, &data, &strb, &axilite_thread_stop)) {
-      continue;
+extern "C" void v_xdma_c2h_ready(uint8_t channel, svBit *ready) {
+  auto *sim = ensure_sim_open(xsim[channel], [channel]() { xdma_sim_open(channel, false); });
+  *ready = sim->ready() ? 1 : 0;
+}
+
+extern "C" void v_xdma_h2c_poll(svBitVecVal *data, uint64_t *keep, svBit *last, svBit *valid) {
+  constexpr size_t vec_bytes =
+      ((CONFIG_DIFFTEST_HOST_AXIS_BYTES + sizeof(svBitVecVal) - 1) / sizeof(svBitVecVal)) * sizeof(svBitVecVal);
+  auto *sim = ensure_sim_open(h2c_sim[0], []() { xdma_sim_h2c_open(0, false); });
+  uint64_t tkeep = 0;
+  uint8_t tlast = 0;
+  if (sim->try_pop(reinterpret_cast<char *>(data), &tkeep, &tlast, CONFIG_DIFFTEST_HOST_AXIS_BYTES)) {
+    if (vec_bytes > CONFIG_DIFFTEST_HOST_AXIS_BYTES) {
+      memset(reinterpret_cast<char *>(data) + CONFIG_DIFFTEST_HOST_AXIS_BYTES, 0,
+             vec_bytes - CONFIG_DIFFTEST_HOST_AXIS_BYTES);
     }
-
-    uint8_t accepted = 0;
-    while (!accepted && !axilite_thread_stop) {
-      svSetScope(axilite_scope);
-      if (is_read) {
-        v_xdma_axilite_read(addr, &data, &accepted);
-      } else {
-        v_xdma_axilite_write(addr, data, strb, &accepted);
-      }
-      if (!accepted) {
-        usleep(1000);
-      }
-    }
-
-    axilite_sim->complete(is_read ? data : 0);
+    *keep = tkeep;
+    *last = tlast;
+    *valid = 1;
+  } else {
+    memset(data, 0, vec_bytes);
+    *keep = 0;
+    *last = 0;
+    *valid = 0;
   }
-  return nullptr;
 }
 
-extern "C" void v_xdma_axilite_set_scope() {
-  axilite_scope = svGetScope();
-  if (axilite_thread_started) {
-    return;
+extern "C" void v_xdma_axilite_poll(svBit *is_read, uint32_t *addr, uint32_t *data, uint8_t *strb, svBit *valid) {
+  auto *sim = ensure_sim_open(axilite_sim, []() { xdma_sim_axilite_open(false); });
+  bool req_read = false;
+  uint32_t req_addr = 0;
+  uint32_t req_data = 0;
+  uint8_t req_strb = 0;
+  if (sim->try_pop(&req_read, &req_addr, &req_data, &req_strb)) {
+    *is_read = req_read ? 1 : 0;
+    *addr = req_addr;
+    *data = req_data;
+    *strb = req_strb;
+    *valid = 1;
+  } else {
+    *is_read = 0;
+    *addr = 0;
+    *data = 0;
+    *strb = 0;
+    *valid = 0;
   }
-
-  axilite_thread_stop = false;
-  int ret = pthread_create(&axilite_thread, nullptr, xdma_axilite_thread_main, nullptr);
-  if (ret != 0) {
-    errno = ret;
-    perror("XDMA_SIM: Failed to create AXI-Lite thread");
-    exit(-1);
-  }
-  axilite_thread_started = true;
 }
 
-extern "C" void v_xdma_h2c_set_scope() {
-  h2c_scope = svGetScope();
-  if (h2c_thread_started) {
-    return;
-  }
-
-  h2c_thread_stop = false;
-  int ret = pthread_create(&h2c_thread, nullptr, xdma_h2c_thread_main, nullptr);
-  if (ret != 0) {
-    errno = ret;
-    perror("XDMA_SIM: Failed to create H2C thread");
-    exit(-1);
-  }
-  h2c_thread_started = true;
-}
-
-static void xdma_axilite_stop_thread() {
-  if (!axilite_thread_started) {
-    return;
-  }
-
-  axilite_thread_stop = true;
+extern "C" void v_xdma_axilite_complete(uint32_t read_data) {
   if (axilite_sim != nullptr) {
-    axilite_sim->notify();
+    axilite_sim->complete(read_data);
   }
-  pthread_join(axilite_thread, nullptr);
-  axilite_thread_started = false;
-  axilite_scope = nullptr;
-}
-
-static void xdma_h2c_stop_thread() {
-  if (!h2c_thread_started) {
-    return;
-  }
-
-  h2c_thread_stop = true;
-  if (h2c_sim[0] != nullptr) {
-    h2c_sim[0]->notify();
-  }
-  pthread_join(h2c_thread, nullptr);
-  h2c_thread_started = false;
-  h2c_scope = nullptr;
 }
 #endif // FPGA_HOST

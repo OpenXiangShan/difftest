@@ -16,8 +16,8 @@
 `include "DifftestMacros.svh"
 
 // XDMA AXI4-Lite master software model.
-// The simulator does not support timing controls in DPI-exported tasks, so the DPI
-// call submits one command and reports whether the local AXI-Lite FSM accepted it.
+// Poll requests and report completions synchronously on the simulator clock
+// edge so control transfers never race with Verilator/VCS evaluation.
 module xdma_axilite(
   input clock,
   input reset,
@@ -45,7 +45,17 @@ module xdma_axilite(
   output        rready
 );
 
-import "DPI-C" context function void v_xdma_axilite_set_scope();
+import "DPI-C" function void v_xdma_axilite_poll(
+  output bit          is_read,
+  output int unsigned addr,
+  output int unsigned data,
+  output byte unsigned strb,
+  output bit          valid
+);
+
+import "DPI-C" function void v_xdma_axilite_complete(
+  input int unsigned read_data
+);
 
 localparam [1:0] AXIL_IDLE = 2'd0;
 localparam [1:0] AXIL_WRITE = 2'd1;
@@ -56,20 +66,18 @@ reg [1:0]  state;
 reg [31:0] cmd_addr;
 reg [31:0] cmd_data;
 reg [3:0]  cmd_strb;
-reg        cmd_request;
-reg        cmd_ack;
-reg        read_pending;
-reg        read_done;
-reg        pending_is_read;
-reg [31:0] pending_addr;
-reg [31:0] pending_data;
-reg [3:0]  pending_strb;
+reg        poll_is_read;
+reg [31:0] poll_addr;
+reg [31:0] poll_data;
+/* verilator lint_off UNUSED */
+reg [7:0]  poll_strb;
+/* verilator lint_on UNUSED */
+reg        poll_valid;
 reg        awvalid_r;
 reg        wvalid_r;
 reg        bready_r;
 reg        arvalid_r;
 reg        rready_r;
-reg [31:0] read_data_r;
 
 assign awaddr = cmd_addr;
 assign awvalid = awvalid_r;
@@ -92,74 +100,17 @@ initial begin
   cmd_addr = 32'h0;
   cmd_data = 32'h0;
   cmd_strb = 4'h0;
-  cmd_request = 1'b0;
-  cmd_ack = 1'b0;
-  read_pending = 1'b0;
-  read_done = 1'b0;
-  pending_is_read = 1'b0;
-  pending_addr = 32'h0;
-  pending_data = 32'h0;
-  pending_strb = 4'h0;
+  poll_is_read = 1'b0;
+  poll_addr = 32'h0;
+  poll_data = 32'h0;
+  poll_strb = 8'h0;
+  poll_valid = 1'b0;
   awvalid_r = 1'b0;
   wvalid_r = 1'b0;
   bready_r = 1'b0;
   arvalid_r = 1'b0;
   rready_r = 1'b0;
-  read_data_r = 32'h0;
-  v_xdma_axilite_set_scope();
 end
-
-export "DPI-C" task v_xdma_axilite_write;
-task v_xdma_axilite_write(
-  input int unsigned addr,
-  input int unsigned data,
-  input byte unsigned strb,
-  output byte unsigned accepted
-);
-begin
-  if (!reset && (cmd_request == cmd_ack)) begin
-    pending_is_read = 1'b0;
-    pending_addr = addr;
-    pending_data = data;
-    pending_strb = strb[3:0];
-    cmd_request = ~cmd_request;
-    accepted = 8'd1;
-  end
-  else begin
-    accepted = 8'd0;
-  end
-end
-endtask
-
-export "DPI-C" task v_xdma_axilite_read;
-task v_xdma_axilite_read(
-  input int unsigned addr,
-  output int unsigned data,
-  output byte unsigned accepted
-);
-begin
-  if (!reset && read_pending && read_done) begin
-    read_pending = 1'b0;
-    read_done = 1'b0;
-    data = read_data_r;
-    accepted = 8'd1;
-  end
-  else if (!reset && !read_pending && (cmd_request == cmd_ack)) begin
-    read_pending = 1'b1;
-    pending_is_read = 1'b1;
-    pending_addr = addr;
-    pending_data = 32'h0;
-    pending_strb = 4'h0;
-    cmd_request = ~cmd_request;
-    data = read_data_r;
-    accepted = 8'd0;
-  end
-  else begin
-    data = read_data_r;
-    accepted = 8'd0;
-  end
-end
-endtask
 
 always @(posedge clock) begin
   if (reset) begin
@@ -172,11 +123,6 @@ always @(posedge clock) begin
     bready_r <= 1'b0;
     arvalid_r <= 1'b0;
     rready_r <= 1'b0;
-    read_data_r = 32'h0;
-    read_pending = 1'b0;
-    read_done = 1'b0;
-    pending_is_read = 1'b0;
-    cmd_ack <= cmd_request;
   end
   else begin
     case (state)
@@ -186,12 +132,12 @@ always @(posedge clock) begin
         bready_r <= 1'b0;
         arvalid_r <= 1'b0;
         rready_r <= 1'b0;
-        if (cmd_request != cmd_ack) begin
-          cmd_addr <= pending_addr;
-          cmd_data <= pending_data;
-          cmd_strb <= pending_strb;
-          cmd_ack <= cmd_request;
-          if (pending_is_read) begin
+        v_xdma_axilite_poll(poll_is_read, poll_addr, poll_data, poll_strb, poll_valid);
+        if (poll_valid) begin
+          cmd_addr <= poll_addr;
+          cmd_data <= poll_data;
+          cmd_strb <= poll_strb[3:0];
+          if (poll_is_read) begin
             arvalid_r <= 1'b1;
             state <= AXIL_READ;
           end
@@ -218,6 +164,7 @@ always @(posedge clock) begin
         if (bvalid) begin
           bready_r <= 1'b0;
           state <= AXIL_IDLE;
+          v_xdma_axilite_complete(32'h0);
         end
       end
       AXIL_READ: begin
@@ -226,10 +173,9 @@ always @(posedge clock) begin
           rready_r <= 1'b1;
         end
         if (rvalid) begin
-          read_data_r = rdata;
-          read_done = 1'b1;
           rready_r <= 1'b0;
           state <= AXIL_IDLE;
+          v_xdma_axilite_complete(rdata);
         end
       end
       default: begin
