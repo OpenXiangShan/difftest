@@ -15,6 +15,8 @@
 ***************************************************************************************/
 
 #include "refproxy.h"
+#include "flash.h"
+#include "ram.h"
 #include <dlfcn.h>
 #include <fstream>
 #include <iostream>
@@ -294,6 +296,16 @@ void RefProxy::flash_init(const uint8_t *flash_base, size_t size, const char *fl
     std::cout << "Require load_flash_bin or load_flash_bin_v2 to initialize the flash" << std::endl;
     assert(0);
   }
+}
+
+void RefProxy::sync_initial_mem() {
+  if (mem_initialized) {
+    return;
+  }
+  flash_init((const uint8_t *)flash_dev.base, flash_dev.img_size, flash_dev.img_path);
+  simMemory->clone_on_demand(
+      [this](uint64_t offset, void *src, size_t n) { mem_init(PMEM_BASE + offset, src, n, DUT_TO_REF); }, true);
+  mem_initialized = true;
 }
 
 #ifdef CPU_ROCKET_CHIP

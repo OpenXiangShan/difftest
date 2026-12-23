@@ -445,6 +445,7 @@ public:
   }
 
   void flash_init(const uint8_t *flash_base, size_t size, const char *flash_bin);
+  void sync_initial_mem();
 
   inline void report_unsupported_ref(const char *feature) {
     Info("This version of 'REF' does not support %s. Please use a newer version of 'REF'.\n", feature);
@@ -573,6 +574,7 @@ public:
 
 private:
   RefProxyConfig config;
+  bool mem_initialized = false;
 
   inline void sync_config() {
     update_config(&config);
