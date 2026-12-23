@@ -592,12 +592,16 @@ private:
 
 class NemuProxy : public RefProxy {
 public:
+  static constexpr const char *home_env = "NEMU_HOME";
+  static constexpr const char *library = "build/riscv64-nemu-interpreter-so";
   NemuProxy(int coreid, size_t ram_size = 0);
   ~NemuProxy() {}
 };
 
 class SpikeProxy : public RefProxy {
 public:
+  static constexpr const char *home_env = "SPIKE_HOME";
+  static constexpr const char *library = "difftest/build/riscv64-spike-so";
   SpikeProxy(int coreid, size_t ram_size = 0);
   ~SpikeProxy() {}
 };

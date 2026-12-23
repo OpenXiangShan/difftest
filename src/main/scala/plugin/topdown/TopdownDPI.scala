@@ -1,6 +1,6 @@
 /***************************************************************************************
  * Copyright (c) 2020-2026 Institute of Computing Technology, Chinese Academy of Sciences
- * Copyright (c) 2026 Beijing Institute of Open Source Chip
+ * Copyright (c) 2026 Beijing Institute of Open Source Chip (BOSC)
  *
  * DiffTest is licensed under Mulan PSL v2.
  * You can use this software according to the terms and conditions of the Mulan PSL v2.
@@ -159,6 +159,9 @@ private[topdown] object TopdownDPI {
        |  reg [ENTRY_NUM*OUT_WIDTH-1:0] dpi_out;
        |
        |`ifndef SYNTHESIS
+       |`ifdef GRHSIM
+       |  (* grhsim_stateless *)
+       |`endif
        |  import "DPI-C" function void $dpiFuncName(
        |    input  int unsigned entries_num,
        |    input  bit [ENTRY_NUM*INFO_WIDTH-1:0] in,
@@ -203,6 +206,9 @@ private[topdown] object TopdownDPI {
        |  reg [ROB_ENTRY_NUM*INFO_WIDTH-1:0] dpi_out;
        |
        |`ifndef SYNTHESIS
+       |`ifdef GRHSIM
+       |  (* grhsim_stateless *)
+       |`endif
        |  import "DPI-C" function void $dpiFuncName(
        |    input  int unsigned iq_entries_num,
        |    input  int unsigned rob_entries_num,

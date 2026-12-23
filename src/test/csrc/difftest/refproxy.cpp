@@ -348,14 +348,9 @@ bool RefProxy::do_csr_waive(DiffTestState *dut) {
   return has_waive;
 }
 
-#define NEMU_ENV_VARIABLE "NEMU_HOME"
-#define NEMU_SO_FILENAME  "build/riscv64-nemu-interpreter-so"
-NemuProxy::NemuProxy(int coreid, size_t ram_size) : RefProxy(coreid, ram_size, NEMU_ENV_VARIABLE, NEMU_SO_FILENAME) {}
+NemuProxy::NemuProxy(int coreid, size_t ram_size) : RefProxy(coreid, ram_size, home_env, library) {}
 
-#define SPIKE_ENV_VARIABLE "SPIKE_HOME"
-#define SPIKE_SO_FILENAME  "difftest/build/riscv64-spike-so"
-SpikeProxy::SpikeProxy(int coreid, size_t ram_size)
-    : RefProxy(coreid, ram_size, SPIKE_ENV_VARIABLE, SPIKE_SO_FILENAME) {}
+SpikeProxy::SpikeProxy(int coreid, size_t ram_size) : RefProxy(coreid, ram_size, home_env, library) {}
 
 LinkedProxy::LinkedProxy(int coreid, size_t ram_size) : RefProxy(coreid, ram_size) {
   if (NUM_CORES > 1) {

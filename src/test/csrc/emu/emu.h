@@ -1,5 +1,5 @@
 /***************************************************************************************
-* Copyright (c) 2020-2025 Institute of Computing Technology, Chinese Academy of Sciences
+* Copyright (c) 2020-2026 Institute of Computing Technology, Chinese Academy of Sciences
 * Copyright (c) 2020-2021 Peng Cheng Laboratory
 *
 * DiffTest is licensed under Mulan PSL v2.
@@ -27,6 +27,7 @@
 class Emulator final : public DUT {
 private:
   Simulator *dut_ptr;
+  uint64_t stuck_timer = 0;
 
   bool force_dump_wave = false;
   CommonArgs args;

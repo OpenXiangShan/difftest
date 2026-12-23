@@ -1,5 +1,5 @@
 /***************************************************************************************
-* Copyright (c) 2020-2025 Institute of Computing Technology, Chinese Academy of Sciences
+* Copyright (c) 2020-2026 Institute of Computing Technology, Chinese Academy of Sciences
 * Copyright (c) 2020-2021 Peng Cheng Laboratory
 *
 * DiffTest is licensed under Mulan PSL v2.
@@ -64,6 +64,7 @@ Emulator::Emulator(int argc, const char *argv[])
 #endif // VERILATOR
 
   args = parse_args(argc, argv);
+  dut_ptr->configure_debug(args);
 #ifdef VERILATOR
   Verilated::commandArgs(argc, argv); // Prepare extra args for TLMonitor
 #endif
@@ -319,6 +320,17 @@ inline void Emulator::single_cycle() {
     return;
   }
 
+  auto in_window = [this] {
+#if !defined(CONFIG_NO_DIFFTEST) && !defined(CONFIG_DIFFTEST_SQUASH)
+    const uint64_t cycle = difftest[0]->get_trap_event()->cycleCnt;
+    // Before the first valid trap packet, reset also reads as cycle zero.
+    if (!cycle && !dut_ptr->get_difftest_step() && !force_dump_wave)
+      return false;
+#else
+    const uint64_t cycle = cycles;
+#endif
+    return (args.log_begin <= cycle && cycle <= args.log_end) || force_dump_wave;
+  };
   dut_ptr->single_cycle(
       [] {
 #ifdef WITH_DRAMSIM3
@@ -328,28 +340,8 @@ inline void Emulator::single_cycle() {
         mcsim_backend_step();
 #endif
       },
-      [this] {
-        if (!args.enable_waveform)
-          return false;
-#if !defined(CONFIG_NO_DIFFTEST) && !defined(CONFIG_DIFFTEST_SQUASH)
-        uint64_t cycle = difftest[0]->get_trap_event()->cycleCnt;
-#else
-        static uint64_t cycle = -1UL;
-        cycle++;
-#endif
-        return (args.log_begin <= cycle && cycle <= args.log_end) || force_dump_wave;
-      },
-      [this] {
-        if (!args.enable_waveform || !args.enable_waveform_full)
-          return false;
-#if !defined(CONFIG_NO_DIFFTEST) && !defined(CONFIG_DIFFTEST_MERGE)
-        uint64_t cycle = difftest[0]->get_trap_event()->cycleCnt;
-#else
-        static uint64_t cycle = -1UL;
-        cycle++;
-#endif
-        return (args.log_begin <= cycle && cycle <= args.log_end) || force_dump_wave;
-      });
+      [&] { return args.enable_waveform && in_window(); },
+      [&] { return args.enable_waveform_full && args.enable_waveform && in_window(); });
   cycles++;
 }
 
@@ -504,14 +496,14 @@ int Emulator::tick() {
     step = dut_ptr->get_difftest_step();
   }
 
-  static uint64_t stuck_timer = 0;
   if (step) {
     stuck_timer = 0;
   } else {
     stuck_timer++;
     if (stuck_timer >= Difftest::stuck_limit) {
       Info("No difftest check for more than %lu cycles, maybe get stuck.", Difftest::stuck_limit);
-      return STATE_ABORT;
+      trapCode = STATE_ABORT;
+      return trapCode;
     }
   }
 

@@ -1,5 +1,5 @@
 /***************************************************************************************
-* Copyright (c) 2025 Institute of Computing Technology, Chinese Academy of Sciences
+* Copyright (c) 2025-2026 Institute of Computing Technology, Chinese Academy of Sciences
 *
 * DiffTest is licensed under Mulan PSL v2.
 * You can use this software according to the terms and conditions of the Mulan PSL v2.
@@ -18,6 +18,8 @@
 
 #include "common.h"
 #include "splitview.h"
+
+struct CommonArgs;
 
 class Simulator {
 private:
@@ -49,6 +51,7 @@ public:
   virtual void single_cycle(const std::function<void()> &memory_tick, const std::function<bool()> &should_dump,
                             const std::function<bool()> &should_dump_full) = 0;
   virtual void reset_cycle(bool dump) = 0;
+  virtual void configure_debug(const CommonArgs &) {}
   virtual void configure_clocks(uint32_t, uint32_t) {}
 
   // Append backend scheduler state at the end of the common snapshot payload.
@@ -131,6 +134,11 @@ protected:
 #define SIMULATOR GsimSim
 #include "gsim.h"
 #endif // GSIM
+
+#ifdef GRHSIM
+#define SIMULATOR GrhsimSim
+#include "grhsim.h"
+#endif // GRHSIM
 
 #ifndef SIMULATOR
 #error "SIMULATOR undetected, please define it."

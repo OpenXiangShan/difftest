@@ -1,6 +1,6 @@
 #***************************************************************************************
-# Copyright (c) 2020-2025 Institute of Computing Technology, Chinese Academy of Sciences
-# Copyright (c) 2025 Beijing Institute of Open Source Chip (BOSC)
+# Copyright (c) 2020-2026 Institute of Computing Technology, Chinese Academy of Sciences
+# Copyright (c) 2025-2026 Beijing Institute of Open Source Chip (BOSC)
 # Copyright (c) 2020-2021 Peng Cheng Laboratory
 #
 # DiffTest is licensed under Mulan PSL v2.
@@ -65,6 +65,7 @@ VERILATOR_FLAGS += --threads $(EMU_THREADS) --threads-dpi all -Wno-UNOPTTHREADS
 endif
 
 ifeq ($(EMU_SNAPSHOT),1)
+VERILATOR_CXXFLAGS += -DVM_SAVABLE
 VERILATOR_FLAGS += --savable
 endif
 
