@@ -7,35 +7,11 @@ USE_SERIAL_PORT ?= 1
 
 FPGA_CXXFILES  = $(SIM_CXXFILES) $(shell find $(FPGA_CSRC_DIR) -name "*.cpp")
 FPGA_CXXFLAGS  = $(subst \\\",\", $(SIM_CXXFLAGS)) -I$(FPGA_CSRC_DIR) -DCONFIG_DMA_CHANNELS=$(DMA_CHANNELS) -DFPGA_HOST
-FPGA_CXXFLAGS += -std=c++20 -O3 -flto -march=native -mtune=native
+FPGA_ARCH_FLAGS ?= -march=native -mtune=native
+FPGA_CXXFLAGS += -std=c++20 -O3 -flto $(FPGA_ARCH_FLAGS)
 FPGA_LDFLAGS   = $(SIM_LDFLAGS) -lpthread -ldl
 
-DIFFTEST_HOSTIF ?= XDMA
-ifneq ($(filter XDMA GBUS,$(DIFFTEST_HOSTIF)), $(DIFFTEST_HOSTIF))
-$(error DIFFTEST_HOSTIF must be XDMA or GBUS, got $(DIFFTEST_HOSTIF))
-endif
-FPGA_CXXFLAGS += -DDIFFTEST_HOSTIF_$(DIFFTEST_HOSTIF)
-
-ifeq ($(DIFFTEST_HOSTIF),GBUS)
-# libuvgbus.so is a vendor runtime and is not shipped in this tree. Point
-# GBUS_LIBUVGBUS at the library, or set GBUS_RUNTIME_ROOT to a UVHS
-# gbus_runtime directory (include/ + lib/libuvgbus.so).
-GBUS_PLUGIN_DIR = $(abspath ./src/test/csrc/plugin/uvhs-gbus)
-GBUS_RUNTIME_ROOT ?=
-ifneq ($(strip $(GBUS_LIBUVGBUS)),)
-GBUS_LIB_DIR = $(abspath $(dir $(GBUS_LIBUVGBUS)))
-else ifneq ($(strip $(GBUS_RUNTIME_ROOT)),)
-GBUS_LIB_DIR = $(abspath $(GBUS_RUNTIME_ROOT)/lib)
-else
-$(error GBus runtime not found; set GBUS_LIBUVGBUS to libuvgbus.so or GBUS_RUNTIME_ROOT to a UVHS gbus_runtime directory)
-endif
-GBUS_HOST ?= localhost
-FPGA_CXXFILES += $(GBUS_PLUGIN_DIR)/gbus_transport.cpp
-FPGA_CXXFLAGS += -I$(GBUS_PLUGIN_DIR)
-FPGA_LDFLAGS += -L$(GBUS_LIB_DIR) -Wl,-rpath,$(GBUS_LIB_DIR) -luvgbus
-endif
-
-include $(PLUGIN_CSRC_DIR)/xdma-relay/relay.mk
+include $(PLUGIN_CSRC_DIR)/fpga-relay/relay.mk
 
 fpga-build: fpga-clean fpga-host
 

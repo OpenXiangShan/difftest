@@ -29,9 +29,6 @@
 #include "reftrace/refdrive_trace.h"
 #include "splitview.h"
 #include "xdma.h"
-#ifdef DIFFTEST_HOSTIF_GBUS
-#include "gbus_transport.h"
-#endif
 #include <condition_variable>
 #include <cstdlib>
 #include <getopt.h>
@@ -174,11 +171,6 @@ void fpga_init() {
   }
   uint32_t ram_size_mb = ram_size / (1024 * 1024);
 
-#ifdef DIFFTEST_HOSTIF_GBUS
-  auto *gbus_device = new GbusTransport();
-  gbus_device->validate_guest_ram(_PMEM_BASE, ram_size);
-  xdma_device = gbus_device;
-#else
 #ifdef CONFIG_DIFFTEST_FORK_REF
   try {
     if (args.packet_pool_log2 == 0 || args.packet_pool_log2 >= sizeof(size_t) * 8)
@@ -193,8 +185,7 @@ void fpga_init() {
 #else
   xdma_device = new FpgaXdma(false, NUM_BLOCKS, args.xdma_batch_read);
 #endif
-#endif
-#if defined(USE_THREAD_MEMPOOL) && !defined(DIFFTEST_HOSTIF_GBUS)
+#ifdef USE_THREAD_MEMPOOL
 #ifdef CONFIG_DIFFTEST_FORK_REF
   static_cast<FpgaXdma *>(xdma_device)
       ->set_packet_callbacks(
@@ -230,7 +221,7 @@ void fpga_init() {
     printf("[fpga-host] init mem done, elapsed = %ums\n", uptime() - init_mem_start);
   }
 
-#if defined(CONFIG_USE_XDMA_H2C) || defined(DIFFTEST_HOSTIF_GBUS)
+#ifdef CONFIG_USE_XDMA_H2C
   auto *mem = dynamic_cast<MmapMemory *>(simMemory);
   assert(mem);
   uint64_t h2c_size = mem->pad_img_size(1024ull * 1024ull);
@@ -242,7 +233,7 @@ void fpga_init() {
   xdma_device->h2c_load_workload(mem->as_ptr(), h2c_size);
   xdma_device->wait_fpga_io_done(HOST_IO_MEM_H2C, "memory H2C load");
   printf("[fpga-host] H2C load done, elapsed = %ums\n", uptime() - h2c_start);
-#else // CONFIG_USE_XDMA_H2C || DIFFTEST_HOSTIF_GBUS
+#else // CONFIG_USE_XDMA_H2C
 #ifdef FPGA_SIM
   xdma_sim_set_workload(args.image);
 #else
@@ -252,7 +243,7 @@ void fpga_init() {
     }
   }
 #endif // FPGA_SIM
-#endif // CONFIG_USE_XDMA_H2C || DIFFTEST_HOSTIF_GBUS
+#endif // CONFIG_USE_XDMA_H2C
 
   xdma_device->fpga_io(HOST_IO_RESET, true);
   if (args.ila_size)
@@ -361,6 +352,10 @@ void fpga_finish() {
     }
   }
 #endif // CONFIG_DIFFTEST_PERFCNT
+
+  // Stop the C2H stream and check final daemon status before HOST_IO_LINK_ENABLE=false resets RTL state.
+  if (!xdma_device->finish_stream() && signal_num == 0)
+    fpga_result = FPGA_FAIL;
 
   // Disable the DiffTest link after receiver/worker threads stop, before
   // transport teardown and any ILA upload.

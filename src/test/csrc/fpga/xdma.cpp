@@ -60,24 +60,35 @@ template <typename Func, typename Obj, typename... Args> void thread_wrapper(Fun
 }
 
 FpgaXdma::FpgaXdma(bool fork_readers, size_t pool_slots, bool batch_read) {
-#ifdef USE_THREAD_MEMPOOL
-  this->fork_readers = fork_readers;
-  this->batch_read = batch_read;
-  packet_pool = std::make_unique<MemoryIdxPool>(sizeof(FpgaPackgeHead), fork_readers ? pool_slots : NUM_BLOCKS);
-  if (fork_readers)
-    g_packet_pool = packet_pool.get();
-#endif
-
 #ifndef FPGA_SIM
-  if (XdmaRelayClient::enabled()) {
+  if (FpgaRelayClient::enabled()) {
     if (batch_read) {
       fprintf(stderr, "[fpga-host] --xdma-batch-read requires local XDMA\n");
       exit(EXIT_FAILURE);
     }
-    relay = std::make_unique<XdmaRelayClient>(sizeof(FpgaPackgeHead), CONFIG_DMA_CHANNELS);
-    return;
+    relay = std::make_unique<FpgaRelayClient>(sizeof(FpgaPackgeHead), CONFIG_DMA_CHANNELS);
   }
 #endif
+
+#ifdef USE_THREAD_MEMPOOL
+  this->fork_readers = fork_readers;
+  this->batch_read = batch_read;
+  const size_t nominal_slots = fork_readers ? pool_slots : NUM_BLOCKS;
+  use_compressed_pool = relay && (CONFIG_DMA_CHANNELS <= 1) && FpgaRelayClient::compressed_pool_enabled();
+  if (use_compressed_pool) {
+    const size_t ring_bytes = FpgaRelayClient::compressed_pool_bytes(nominal_slots);
+    packet_pool = std::make_unique<MemoryIdxPool>(sizeof(FpgaPackgeHead), nominal_slots, ring_bytes);
+    printf("[fpga-host] CompressedSlabPool enabled: %zu MiB ring (vs %.1f MiB raw %zuB pool)\n", ring_bytes >> 20,
+           (nominal_slots * sizeof(FpgaPackgeHead)) / (1024.0 * 1024.0), sizeof(FpgaPackgeHead));
+  } else {
+    packet_pool = std::make_unique<MemoryIdxPool>(sizeof(FpgaPackgeHead), nominal_slots);
+  }
+  if (fork_readers)
+    g_packet_pool = packet_pool.get();
+#endif
+
+  if (relay)
+    return;
 
   for (int i = 0; i < CONFIG_DMA_CHANNELS; i++) {
     char c2h_device[64];
@@ -203,7 +214,7 @@ void FpgaXdma::device_write(bool is_bypass, const char *workload, uint64_t addr,
   (void)workload;
   if (relay) {
     if (is_bypass) {
-      fprintf(stderr, "XDMA relay does not support bypass writes\n");
+      fprintf(stderr, "FPGA relay does not support bypass writes\n");
       exit(1);
     }
     relay->write32(addr, value);
@@ -267,7 +278,7 @@ void FpgaXdma::device_write(bool is_bypass, const char *workload, uint64_t addr,
 uint32_t FpgaXdma::device_read(bool is_bypass, uint64_t addr) {
   if (relay) {
     if (is_bypass) {
-      fprintf(stderr, "XDMA relay does not support bypass reads\n");
+      fprintf(stderr, "FPGA relay does not support bypass reads\n");
       exit(1);
     }
     return relay->read32(addr);
@@ -378,6 +389,50 @@ void FpgaXdma::read_xdma_thread(int channel) {
     receive_finished[channel].store(true, std::memory_order_release);
     return;
   }
+  if (use_compressed_pool && relay) {
+    std::vector<uint8_t> payload;
+#ifdef CONFIG_DIFFTEST_FORK_REF
+    std::chrono::steady_clock::time_point timeout_start{};
+#endif
+    while (running && signal_num == 0) {
+      if (packet_pool->aborted())
+        break;
+      uint32_t ftype = 0;
+      uint64_t slab_aux = 0;
+      int r = relay->read_raw_slab(channel, ftype, slab_aux, payload);
+      if (r < 0 && errno == EINTR)
+        continue;
+#ifdef CONFIG_DIFFTEST_FORK_REF
+      if (r < 0 && errno == ETIMEDOUT && fork_readers && difftest_ref_fork_draining() && running && signal_num == 0) {
+        const auto now = std::chrono::steady_clock::now();
+        if (timeout_start == std::chrono::steady_clock::time_point{})
+          timeout_start = now;
+        if (now - timeout_start < std::chrono::minutes(5)) {
+          fprintf(stderr, "XDMA C2H idle timeout; retrying while fork checkers drain\n");
+          continue;
+        }
+      }
+#endif
+      if (r <= 0) {
+        if (!running || signal_num != 0)
+          break;
+        fprintf(stderr, "FPGA relay receive failed or ended in compressed slab stream (r=%d errno=%d)\n", r, errno);
+        packet_pool->fail();
+        running = false;
+        break;
+      }
+#ifdef CONFIG_DIFFTEST_FORK_REF
+      timeout_start = {};
+#endif
+      if (!packet_pool->write_slab(ftype, slab_aux, payload.data(), static_cast<uint32_t>(payload.size()))) {
+        if (packet_pool->aborted())
+          running = false;
+        break;
+      }
+    }
+    receive_finished[channel].store(true, std::memory_order_release);
+    return;
+  }
   constexpr size_t packet_bytes = sizeof(FpgaPackgeHead);
   size_t mem_get_idx = 0;
   size_t max_packets = 1; // The first read sets the driver's FIFO packet length.
@@ -434,12 +489,17 @@ void FpgaXdma::read_xdma_thread(int channel) {
       }
 #endif
       if (size <= 0 || (batch_read && (static_cast<size_t>(size) > requested || size % packet_bytes != 0))) {
+        if (!running || signal_num != 0)
+          break;
         fprintf(stderr, "XDMA receive failed or ended inside a packet\n");
         packet_pool->fail();
         running = false;
         break;
       }
       received += size;
+#ifdef CONFIG_DIFFTEST_FORK_REF
+      timeout_start = {};
+#endif
       if (batch_read)
         break; // A short return of complete packets is normal for the FIFO.
     }
@@ -470,6 +530,52 @@ void FpgaXdma::process_packets() {
     else if (packet_abort)
       packet_abort();
   };
+  if (use_compressed_pool && relay) {
+    auto decoder = relay->create_slab_decoder();
+    std::vector<uint8_t> slab_beats;
+    while (running && signal_num == 0) {
+      if (packet_pool->aborted()) {
+        abort();
+        return;
+      }
+      MemoryIdxPool::SlabView sv;
+      if (!packet_pool->read_slab(sv)) {
+        if (fork_readers && poll_callbacks && packet_idle && packet_idle()) {
+          abort();
+          return;
+        }
+        std::this_thread::yield();
+        continue;
+      }
+      if (!decoder->decode_to_beats(sv.frame_type, sv.aux, sv.payload, sv.payload_bytes, slab_beats)) {
+        fprintf(stderr, "XDMA compressed slab decode failed (type=%u errno=%d)\n", sv.frame_type, errno);
+        packet_pool->fail();
+        abort();
+        return;
+      }
+      // Advance shared ring cursor before feeding beats so any mid-slab fork()
+      // inherits slab_beats via CoW and pins its reader cursor at the next slab.
+      packet_pool->advance_slab(sv.aligned_size);
+      const size_t n_beats = slab_beats.size() / CONFIG_DIFFTEST_BATCH_BYTELEN;
+      for (size_t b = 0; b < n_beats && running && signal_num == 0; ++b) {
+        if (packet_pool->aborted()) {
+          abort();
+          return;
+        }
+        v_difftest_Batch(slab_beats.data() + b * CONFIG_DIFFTEST_BATCH_BYTELEN);
+        if (((b + 1) % DMA_PACKGE_NUM) == 0 && fork_readers && poll_callbacks && packet_idle && packet_idle()) {
+          abort();
+          return;
+        }
+      }
+      if (running && signal_num == 0 && (n_beats % DMA_PACKGE_NUM) != 0 && fork_readers && poll_callbacks &&
+          packet_idle && packet_idle()) {
+        abort();
+        return;
+      }
+    }
+    return;
+  }
   uint8_t recv_count = 0;
   while (running && signal_num == 0) {
     if (packet_pool->aborted()) {
@@ -536,14 +642,14 @@ void FpgaXdma::read_and_process() {
         received += n;
       }
       if (received != sizeof(FpgaPackgeHead)) {
-        fprintf(stderr, "XDMA relay receive failed or ended inside a packet\n");
+        fprintf(stderr, "FPGA relay receive failed or ended inside a packet\n");
         running = false;
         break;
       }
     }
     if (size <= 0) {
       if (relay) {
-        fprintf(stderr, "XDMA relay receive failed or ended inside a packet\n");
+        fprintf(stderr, "FPGA relay receive failed or ended inside a packet\n");
         running = false;
         break;
       }
