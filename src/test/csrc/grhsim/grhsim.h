@@ -46,8 +46,14 @@
 template <class Model> constexpr bool has_waveform = requires { &Model::dump_waveform; };
 template <class Model> constexpr bool has_deep_trace = requires { &Model::Debug::dump_waveform; };
 template <class Model> constexpr bool has_debug_history = requires { &Model::Debug::transfer_history; };
+template <class Model>
+constexpr bool has_snapshot = requires {
+  &Model::save_snapshot;
+  &Model::load_snapshot;
+};
 static_assert(has_waveform<GRHSIM_MODEL> == GRHSIM_WAVEFORM, "Match EMU_TRACE to the GRHSIM model");
 static_assert(has_deep_trace<GRHSIM_MODEL> == GRHSIM_DEEP_TRACE, "Match GRHSIM_TRACE_LEVEL to the GRHSIM model");
+static_assert(has_snapshot<GRHSIM_MODEL> == GRHSIM_SNAPSHOT, "Match EMU_SNAPSHOT to the GRHSIM model");
 
 class GrhsimSim final : public Simulator {
 private:
@@ -213,17 +219,21 @@ public:
     return write;
   }
 
-  void snapshot_save(int index) override {
+  void snapshot_save(int index) noexcept override {
     for (int i = 0; i < 2; ++i) {
       auto &slot = slots[i];
       if (!slot.used || (index >= 0 && index != i))
         continue;
       auto file = gzopen(slot.path.c_str(), "wb1");
-      if (!file)
-        throw std::runtime_error("Cannot open " + slot.path);
+      if (!file) {
+        fprintf(stderr, "GRHSIM: cannot open snapshot %s\n", slot.path.c_str());
+        continue;
+      }
       auto written = gzfwrite(slot.data.get(), 1, slot.used, file);
-      if (gzclose(file) != Z_OK || written != slot.used)
-        throw std::runtime_error("Cannot write " + slot.path);
+      if (gzclose(file) != Z_OK || written != slot.used) {
+        fprintf(stderr, "GRHSIM: cannot write snapshot %s\n", slot.path.c_str());
+        continue;
+      }
       Info("save snapshot to %s...\n", slot.path.c_str());
       slot = {};
     }
