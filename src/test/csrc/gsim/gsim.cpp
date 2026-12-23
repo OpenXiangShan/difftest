@@ -31,13 +31,12 @@ GsimSim::~GsimSim() {
 
 void GsimSim::single_cycle(const std::function<void()> &memory_tick, const std::function<bool()> &should_dump,
                            const std::function<bool()> &) {
-  const bool dump = should_dump();
   memory_tick();
   step();
 #ifdef CHISEL_DB_GSIM_PERFCCT
   perfcct_gsim_tick();
 #endif
-  if (dump)
+  if (should_dump())
     waveform_tick();
   step_uart();
 }
