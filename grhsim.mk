@@ -33,7 +33,7 @@ ifneq ($(filter-out 0 1 fst FST,$(EMU_TRACE)),)
 $(error GRHSIM supports FST only. Use EMU_TRACE=fst or EMU_TRACE=0)
 endif
 GRHSIM_TRACE := $(if $(filter 0,$(EMU_TRACE)),0,1)
-GRHSIM_FEATURES := -DWOLVRIX_GRHSIM_WAVEFORM=$(GRHSIM_TRACE)
+GRHSIM_FEATURES := -DGRHSIM_WAVEFORM=$(GRHSIM_TRACE)
 GRHSIM_BACKEND := $(abspath src/test/csrc/grhsim)
 ifeq ($(GRHSIM_TRACE),1)
 GRHSIM_TRACE_LEVEL ?= $(if $(filter 1,$(EMU_TRACE_ALL))$(filter --trace-all,$(GRHSIM_TRACE_FLAGS)),all,default)
@@ -121,14 +121,14 @@ $(GRHSIM_DIR)/generation.args: private args := $(GRHSIM_GENERATE) $(GRHSIM_HEADE
 $(GRHSIM_MODEL_DIR)/Makefile: $(GRHSIM_INPUTS) $(GEN_VSRC_DIR)/DifftestMacros.svh \
     $(RTL_INCLUDE) $(shell command -v $(GRHSIM_BIN)) $(GRHSIM_DIR)/generation.args
 	@printf '\n[grhsim] Generating C++ files...\n' >> $(TIMELOG)
-	set -f; WOLVRIX_GRHSIM_WAVEFORM=$(GRHSIM_TRACE) $(TIME_CMD) $(GRHSIM_GENERATE)
+	set -f; $(TIME_CMD) $(GRHSIM_GENERATE)
 else ifeq ($(wildcard $(GRHSIM_MODEL_DIR)/grhsim_$(SIM_TOP).hpp),)
 $(error Missing grhsim_$(SIM_TOP).hpp in GRHSIM_MODEL_DIR=$(GRHSIM_MODEL_DIR))
 endif
 
 GRHSIM_MK := $(GRHSIM_MODEL_DIR)/$(if $(GRHSIM_LOCAL_MODEL),Makefile,grhsim_$(SIM_TOP).hpp)
 GRHSIM_LIB := $(GRHSIM_MODEL_DIR)/libgrhsim_$(SIM_TOP).a
-GRHSIM_HOST_FLAGS := -DWOLVRIX_GRHSIM_DEEP_TRACE=$(or $(GRHSIM_DEEP_TRACE),0) $(subst \\\",\",$(EMU_CXXFLAGS)) $(GRHSIM_COMPILE) \
+GRHSIM_HOST_FLAGS := -DGRHSIM_DEEP_TRACE=$(or $(GRHSIM_DEEP_TRACE),0) $(subst \\\",\",$(EMU_CXXFLAGS)) $(GRHSIM_COMPILE) \
     -DGRHSIM -DGRHSIM_HEADER=\"grhsim_$(SIM_TOP).hpp\" -DGRHSIM_MODEL=GrhSIM_$(SIM_TOP) \
     -I$(GRHSIM_BACKEND) -I$(GRHSIM_MODEL_DIR)
 GRHSIM_HOST_SRCS := $(sort $(EMU_CXXFILES))

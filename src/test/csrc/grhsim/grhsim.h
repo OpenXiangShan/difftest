@@ -39,14 +39,14 @@
 // Validate generated APIs, including external models without an emitted Makefile.
 template <class Model> constexpr bool has_waveform = requires { &Model::dump_waveform; };
 template <class Model> constexpr bool has_deep_trace = requires { &Model::Debug::dump_waveform; };
-static_assert(has_waveform<GRHSIM_MODEL> == WOLVRIX_GRHSIM_WAVEFORM, "Match EMU_TRACE to the GRHSIM model");
-static_assert(has_deep_trace<GRHSIM_MODEL> == WOLVRIX_GRHSIM_DEEP_TRACE,
-              "Match GRHSIM_TRACE_LEVEL to the GRHSIM model");
+template <class Model> constexpr bool has_debug_history = requires { &Model::Debug::transfer_history; };
+static_assert(has_waveform<GRHSIM_MODEL> == GRHSIM_WAVEFORM, "Match EMU_TRACE to the GRHSIM model");
+static_assert(has_deep_trace<GRHSIM_MODEL> == GRHSIM_DEEP_TRACE, "Match GRHSIM_TRACE_LEVEL to the GRHSIM model");
 
 class GrhsimSim final : public Simulator {
 private:
   GRHSIM_MODEL dut;
-#if WOLVRIX_GRHSIM_DEEP_TRACE || (defined(WOLVRIX_GRHSIM_DEBUG_HISTORY) && WOLVRIX_GRHSIM_DEBUG_HISTORY)
+#if GRHSIM_DEEP_TRACE
   std::unique_ptr<GRHSIM_MODEL::Debug> debug;
   GRHSIM_MODEL::Debug &observer() {
     if (!debug) {
@@ -103,7 +103,7 @@ private:
 #endif
   }
 
-#if WOLVRIX_GRHSIM_WAVEFORM
+#if GRHSIM_WAVEFORM
   static std::string debug_path(const char *extension) {
     // The standard filename only has second resolution. Concurrent runs may
     // share NOOP_HOME and start within the same second.
@@ -112,10 +112,10 @@ private:
     return path + "-" + std::to_string(getpid()) + extension;
   }
 #endif
-#if WOLVRIX_GRHSIM_WAVEFORM
+#if GRHSIM_WAVEFORM
   // waveform_init creates the observer before enabling tracing.
   void dump_waveform() {
-#if WOLVRIX_GRHSIM_DEEP_TRACE
+#if GRHSIM_DEEP_TRACE
     debug->dump_waveform(waveform_time++);
 #else
     dut.dump_waveform(waveform_time++);
@@ -127,14 +127,13 @@ private:
 
   void half_cycle(bool level) {
     dut.clock = level;
-#if defined(WOLVRIX_GRHSIM_DEBUG_HISTORY) && WOLVRIX_GRHSIM_DEBUG_HISTORY
-    if (debug)
+#if GRHSIM_DEEP_TRACE
+    if (has_debug_history<GRHSIM_MODEL> && debug) {
       debug->eval();
-    else
-      dut.eval();
-#else
-    dut.eval();
+      return;
+    }
 #endif
+    dut.eval();
   }
 
   // firtool flattens the same ports that FIRRTL exposes as bundle fields.
@@ -167,10 +166,10 @@ public:
       throw std::runtime_error("GRHSIM does not support LightSSS (--enable-fork)");
     if (args.enable_waveform && args.wave_path && !*args.wave_path)
       throw std::runtime_error("Empty GRHSIM waveform path");
-    if (args.enable_waveform && !WOLVRIX_GRHSIM_WAVEFORM)
+    if (args.enable_waveform && !GRHSIM_WAVEFORM)
       throw std::runtime_error("Waveform not supported. Build GRHSIM with EMU_TRACE=fst");
-#if defined(WOLVRIX_GRHSIM_DEBUG_HISTORY) && WOLVRIX_GRHSIM_DEBUG_HISTORY
-    if (args.enable_waveform)
+#if GRHSIM_DEEP_TRACE
+    if (has_debug_history<GRHSIM_MODEL> && args.enable_waveform)
       observer();
 #endif
     if (args.enable_waveform)
@@ -184,14 +183,14 @@ public:
     dut.init();
   }
 
-#if WOLVRIX_GRHSIM_WAVEFORM
+#if GRHSIM_WAVEFORM
   void waveform_init(uint64_t cycles) override {
     waveform_init(cycles, nullptr);
   }
 
   void waveform_init(uint64_t cycles, const char *filename) override try {
     const std::string path = filename ? filename : debug_path(".fst");
-#if WOLVRIX_GRHSIM_DEEP_TRACE
+#if GRHSIM_DEEP_TRACE
     observer().configure_waveform(true, path.c_str());
 #else
     dut.configure_waveform(true, path.c_str());
@@ -209,7 +208,7 @@ public:
   void single_cycle(const std::function<void()> &memory_tick, const std::function<bool()> &should_dump,
                     const std::function<bool()> &should_dump_full) override {
     half_cycle(true);
-#if WOLVRIX_GRHSIM_WAVEFORM
+#if GRHSIM_WAVEFORM
     // The rising edge updates the DPI cycle counter.
     if (tracing && should_dump())
       dump_waveform();
@@ -217,7 +216,7 @@ public:
     memory_tick();
     step_uart();
     half_cycle(false);
-#if WOLVRIX_GRHSIM_WAVEFORM
+#if GRHSIM_WAVEFORM
     if (tracing && should_dump_full())
       dump_waveform();
 #endif
@@ -226,12 +225,12 @@ public:
   void reset_cycle(bool dump) override {
     dut.reset = true;
     half_cycle(true);
-#if WOLVRIX_GRHSIM_WAVEFORM
+#if GRHSIM_WAVEFORM
     if (tracing && dump)
       dump_waveform();
 #endif
     half_cycle(false);
-#if WOLVRIX_GRHSIM_WAVEFORM
+#if GRHSIM_WAVEFORM
     if (tracing && dump)
       dump_waveform();
 #endif
