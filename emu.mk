@@ -59,12 +59,15 @@ ifeq ($(GRHSIM),1)
 ifeq ($(GSIM),1)
 $(error GRHSIM and GSIM are mutually exclusive)
 endif
+# Offline reports only need coverage.mk. Keep build checks for default and mixed goals.
+ifneq ($(filter-out coverage grhsim-coverage verilator-coverage,$(or $(MAKECMDGOALS),emu)),)
 include grhsim.mk
 emu: emu-grhsim
 emu-grhsim: grhsim-emu
 	@ln -sf $(GRHSIM_TARGET) $(EMU)
 emu-mk: grhsim-gen-cpp
 clean-obj: grhsim-clean-obj
+endif
 else
 include verilator.mk
 include gsim.mk

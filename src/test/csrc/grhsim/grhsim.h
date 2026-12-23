@@ -272,6 +272,8 @@ public:
 
 #if GRHSIM_COVERAGE
   void save_coverage() const override {
+    if (!debug || coverage_path.empty())
+      return;
     debug->write_coverage(coverage_path.c_str());
   }
 #endif

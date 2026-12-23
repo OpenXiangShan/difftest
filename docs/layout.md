@@ -103,7 +103,7 @@ difftest/
 | [`emu.mk`](../emu.mk) | EMU build options and backend selection (Verilator, GSIM, GRHSIM) |
 | [`vcs.mk`](../vcs.mk) | VCS / VCS-top build flow |
 | [`fpga.mk`](../fpga.mk) | FPGA host build and release |
-| [`verilator.mk`](../verilator.mk) | Verilator compilation and coverage |
+| [`verilator.mk`](../verilator.mk) | Verilator compilation |
 | [`coverage.mk`](../coverage.mk) | Backend-specific structural coverage reports |
 | [`grhsim.mk`](../grhsim.mk) | Mixed FIRRTL and Verilog input, generated model archive and EMU linkage |
 
