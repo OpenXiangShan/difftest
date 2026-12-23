@@ -100,7 +100,7 @@ WITH_CHISELDB = 0
 WITH_CONSTANTIN = 0
 endif
 
-DIFFTEST_CXXFILES = $(shell find $(DIFFTEST_CSRC_DIR) -name "*.cpp")
+DIFFTEST_CXXFILES = $(filter-out $(DIFFTEST_CSRC_DIR)/embedded/%,$(shell find $(DIFFTEST_CSRC_DIR) -name "*.cpp"))
 ifeq ($(NO_DIFF), 1)
 SIM_CXXFLAGS += -DCONFIG_NO_DIFFTEST
 else
@@ -372,6 +372,11 @@ ifeq ($(CXX_NO_WARNING),1)
 SIM_CXXFLAGS += -Werror
 endif
 
+.PHONY: embedded-lib
+embedded-lib:
+	$(MAKE) -f embedded.mk
+
+ifneq ($(MAKECMDGOALS),embedded-lib)
 include pgo.mk
 include cuda.mk
 include emu.mk
@@ -383,6 +388,7 @@ include libso.mk
 include fpga.mk
 include reftrace.mk
 include pdb.mk
+endif
 
 clean: vcs-clean pldm-clean fpga-clean
 	rm -rf $(BUILD_DIR)

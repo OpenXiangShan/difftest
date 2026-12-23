@@ -1,0 +1,16 @@
+package build
+
+import mill._
+import mill.scalalib._
+
+// Match the default XiangShan build, without elaborating a testbench.
+object generator extends ScalaModule {
+  def scalaVersion = "2.13.18"
+  def ivyDeps = Agg(mvn"cc.xiangshan::chisel:7.16.0-xiangshan-1")
+  def scalacPluginIvyDeps = Agg(mvn"cc.xiangshan:::chisel-plugin:7.16.0-xiangshan-1")
+  def scalacOptions = Seq("-language:reflectiveCalls", "-Ymacro-annotations")
+  def sources = T.sources(
+    os.Path(sys.env("RTL_DIFFTEST_SOURCE_ROOT")) / "src/main/scala",
+    os.Path(sys.env("RTL_DIFFTEST_SOURCE_ROOT")) / "src/test/scala/EmbeddedHeaderMain.scala",
+  )
+}
