@@ -55,6 +55,9 @@ static_assert(has_waveform<GRHSIM_MODEL> == GRHSIM_WAVEFORM, "Match EMU_TRACE to
 static_assert(has_deep_trace<GRHSIM_MODEL> == GRHSIM_DEEP_TRACE, "Match GRHSIM_TRACE_LEVEL to the GRHSIM model");
 static_assert(has_snapshot<GRHSIM_MODEL> == GRHSIM_SNAPSHOT, "Match EMU_SNAPSHOT to the GRHSIM model");
 
+template <class Model> constexpr bool has_coverage = requires { &Model::Debug::write_coverage; };
+static_assert(has_coverage<GRHSIM_MODEL> == GRHSIM_COVERAGE, "Match EMU_COVERAGE to the GRHSIM model");
+
 class GrhsimSim final : public Simulator {
 private:
   GRHSIM_MODEL dut;
@@ -67,11 +70,14 @@ private:
   } slots[2];
   int next_slot = 0;
 #endif
-#if GRHSIM_DEEP_TRACE
+#if GRHSIM_COVERAGE || GRHSIM_DEEP_TRACE
   std::unique_ptr<GRHSIM_MODEL::Debug> debug;
   GRHSIM_MODEL::Debug &observer() {
     if (!debug) {
       debug = std::make_unique<GRHSIM_MODEL::Debug>(dut);
+#if GRHSIM_COVERAGE
+      debug->configure_coverage(!coverage_path.empty());
+#endif
     }
     return *debug;
   }
@@ -79,6 +85,10 @@ private:
   static void transfer_history(auto &debug, auto &transfer, bool loading) {
     if constexpr (requires { debug->transfer_history(transfer, loading); })
       debug->transfer_history(transfer, loading);
+#if GRHSIM_COVERAGE
+    else if (loading && debug)
+      debug->resync();
+#endif
   }
 #endif
 #endif
@@ -89,7 +99,7 @@ private:
   }
 
   // FST truncates the file before the emulator opens the guest image.
-  static void check_debug_paths(const CommonArgs &args) {
+  static void check_debug_paths(const CommonArgs &args, const char *coverage = nullptr) {
     const char *wave = args.enable_waveform ? args.wave_path : nullptr;
     auto same_file = [](const char *a, const char *b) {
       if (!a || !*a || !b || !*b)
@@ -99,8 +109,10 @@ private:
              std::filesystem::weakly_canonical(std::filesystem::absolute(a)) ==
                  std::filesystem::weakly_canonical(std::filesystem::absolute(b));
     };
+    if (same_file(coverage, wave))
+      throw std::runtime_error("GRHSIM coverage path conflicts with the waveform");
     auto protect = [&](const char *input) {
-      if (same_file(wave, input))
+      if (same_file(wave, input) || same_file(coverage, input))
         throw std::runtime_error("GRHSIM debug output would overwrite an input");
     };
     for (const char *input: {args.image, args.flash_bin, args.gcpt_restore, args.instr_trace, args.cst_file,
@@ -130,7 +142,10 @@ private:
 #endif
   }
 
-#if GRHSIM_WAVEFORM || GRHSIM_SNAPSHOT
+#if GRHSIM_COVERAGE
+  std::string coverage_path;
+#endif
+#if GRHSIM_WAVEFORM || GRHSIM_SNAPSHOT || GRHSIM_COVERAGE
   static std::string debug_path(const char *extension) {
     // The standard filename only has second resolution. Concurrent runs may
     // share NOOP_HOME and start within the same second.
@@ -154,8 +169,8 @@ private:
 
   void half_cycle(bool level) {
     dut.clock = level;
-#if GRHSIM_DEEP_TRACE
-    if (has_debug_history<GRHSIM_MODEL> && debug) {
+#if GRHSIM_COVERAGE || GRHSIM_DEEP_TRACE
+    if (debug) {
       debug->eval();
       return;
     }
@@ -190,7 +205,7 @@ protected:
 public:
 #if GRHSIM_SNAPSHOT
   void snapshot_init() override {
-#if GRHSIM_DEEP_TRACE
+#if GRHSIM_COVERAGE || GRHSIM_DEEP_TRACE
     if constexpr (has_debug_history<GRHSIM_MODEL>)
       observer();
 #endif
@@ -213,7 +228,7 @@ public:
       slot.used += size;
     };
     dut.save_snapshot(write);
-#if GRHSIM_DEEP_TRACE
+#if GRHSIM_COVERAGE || GRHSIM_DEEP_TRACE
     transfer_history(debug, write, false);
 #endif
     return write;
@@ -248,10 +263,18 @@ public:
         throw std::runtime_error("Truncated GRHSIM snapshot");
     };
     dut.load_snapshot(read);
-#if GRHSIM_DEEP_TRACE
+#if GRHSIM_COVERAGE || GRHSIM_DEEP_TRACE
     transfer_history(debug, read, true);
 #endif
     return read;
+  }
+#endif
+
+#if GRHSIM_COVERAGE
+  void save_coverage() const override {
+    if (!debug || coverage_path.empty())
+      return;
+    debug->write_coverage(coverage_path.c_str());
   }
 #endif
 
@@ -270,12 +293,23 @@ public:
       throw std::runtime_error("Empty GRHSIM waveform path");
     if (args.enable_waveform && !GRHSIM_WAVEFORM)
       throw std::runtime_error("Waveform not supported. Build GRHSIM with EMU_TRACE=fst");
-#if GRHSIM_DEEP_TRACE
+    const char *coverage = nullptr;
+#if GRHSIM_COVERAGE
+    if (args.dump_coverage) {
+      const char *path = std::getenv("GRHSIM_COVERAGE_PATH");
+      coverage_path = path && *path ? path : debug_path(".grhsim.coverage.dat");
+      observer();
+      coverage = coverage_path.c_str();
+      if (!path || !*path)
+        fprintf(stderr, "GRHSIM coverage output: %s\n", coverage);
+    }
+#endif
+#if GRHSIM_COVERAGE || GRHSIM_DEEP_TRACE
     if (has_debug_history<GRHSIM_MODEL> && args.enable_waveform)
       observer();
 #endif
-    if (args.enable_waveform)
-      check_debug_paths(args);
+    if (args.enable_waveform || coverage)
+      check_debug_paths(args, coverage);
   } catch (const std::exception &error) {
     debug_error(error);
   }

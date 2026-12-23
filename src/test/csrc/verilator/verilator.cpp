@@ -1,5 +1,5 @@
 /***************************************************************************************
-* Copyright (c) 2025 Institute of Computing Technology, Chinese Academy of Sciences
+* Copyright (c) 2025-2026 Institute of Computing Technology, Chinese Academy of Sciences
 *
 * DiffTest is licensed under Mulan PSL v2.
 * You can use this software according to the terms and conditions of the Mulan PSL v2.
@@ -20,6 +20,14 @@
 #include "simulator.h"
 
 VerilatorSim::VerilatorSim() : dut(new VSimTop) {}
+
+#if VM_COVERAGE == 1
+void VerilatorSim::save_coverage() const {
+  const char *path = create_noop_filename(".coverage.dat");
+  Info("dump coverage data to %s...\n", path);
+  Verilated::threadContextp()->coveragep()->write(path);
+}
+#endif
 
 VerilatorSim::~VerilatorSim() {
 #if VM_TRACE == 1

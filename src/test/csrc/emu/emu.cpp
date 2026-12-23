@@ -224,25 +224,10 @@ Emulator::Emulator(int argc, const char *argv[])
     lightsss = new LightSSS;
     FORK_PRINTF("enable fork debugging...\n")
   }
-
-#if VM_COVERAGE == 1
-  if (args.dump_coverage) {
-    coverage = Verilated::threadContextp()->coveragep();
-  }
-#endif
 }
 
 Emulator::~Emulator() {
   // Simulation ends here, do clean up & display jobs
-
-#if VM_COVERAGE == 1
-  // we dump coverage into files at the end
-  // since we are not sure when an emu will stop
-  // we distinguish multiple dat files by emu start time
-  if (args.dump_coverage) {
-    save_coverage();
-  }
-#endif
 
 #ifdef ENABLE_RUNAHEAD
   if (args.enable_runahead) {
@@ -600,17 +585,20 @@ int Emulator::is_finished() {
       trapCode != STATE_RUNNING;
 }
 
+bool Emulator::flush_coverage() const try {
+#ifdef CONFIG_EMU_COVERAGE
+  if (args.dump_coverage)
+    dut_ptr->save_coverage();
+#endif
+  return true;
+} catch (const std::exception &error) {
+  fprintf(stderr, "Cannot write coverage: %s\n", error.what());
+  return false;
+}
+
 int Emulator::is_good() {
   return is_good_trap();
 }
-
-#if VM_COVERAGE == 1
-void Emulator::save_coverage() {
-  const char *p = create_noop_filename(".coverage.dat");
-  Info("dump coverage data to %s...\n", p);
-  coverage->write(p);
-}
-#endif
 
 void Emulator::trigger_stat_dump() {
   dut_ptr->set_perf_dump(1);

@@ -21,8 +21,13 @@ GRHSIM_DIR := $(abspath $(BUILD_DIR)/grhsim-compile)
 GRHSIM_TARGET := $(GRHSIM_DIR)/$(EMU_ELF_NAME)
 GRHSIM_CXXFLAGS := -std=c++20 $(EMU_OPTIMIZE) -fno-strict-aliasing -Wno-psabi
 
-ifneq ($(filter-out 0,$(EMU_COVERAGE)),)
-$(error GRHSIM does not support EMU_COVERAGE)
+ifneq ($(filter-out 0 1,$(EMU_COVERAGE)),)
+$(error GRHSIM requires EMU_COVERAGE=1 or EMU_COVERAGE=0)
+endif
+ifneq ($(strip $(GRHSIM_COVERAGE_FLAGS)),)
+ifneq ($(EMU_COVERAGE),1)
+$(error GRHSIM_COVERAGE_FLAGS requires EMU_COVERAGE=1)
+endif
 endif
 ifeq ($(EMU_TRACE),0)
 ifneq ($(strip $(GRHSIM_TRACE_FLAGS)),)
@@ -42,6 +47,12 @@ GRHSIM_FEATURES += -DGRHSIM_SNAPSHOT=$(GRHSIM_SNAPSHOT)
 ifeq ($(GRHSIM_SNAPSHOT),1)
 GRHSIM_DEBUG_FLAGS += --snapshot
 endif
+ifeq ($(EMU_COVERAGE),1)
+GRHSIM_DEBUG_FLAGS += $(if $(strip $(GRHSIM_COVERAGE_FLAGS)),$(GRHSIM_COVERAGE_FLAGS),--coverage)
+GRHSIM_FEATURES += -DGRHSIM_COVERAGE=1
+else
+GRHSIM_FEATURES += -DGRHSIM_COVERAGE=0
+endif
 GRHSIM_BACKEND := $(abspath src/test/csrc/grhsim)
 ifeq ($(GRHSIM_TRACE),1)
 GRHSIM_TRACE_LEVEL ?= $(if $(filter 1,$(EMU_TRACE_ALL))$(filter --trace-all,$(GRHSIM_TRACE_FLAGS)),all,default)
@@ -58,7 +69,7 @@ endif
 endif
 
 ifeq ($(GRHSIM_TRACE),1)
-ifneq ($(filter-out emu-mk grhsim-gen-cpp clean clean-obj grhsim-clean-obj,$(MAKECMDGOALS)),)
+ifneq ($(filter-out emu-mk grhsim-gen-cpp clean clean-obj grhsim-clean-obj coverage grhsim-coverage verilator-coverage,$(MAKECMDGOALS)),)
 GRHSIM_FST_CFLAGS := $(if $(GRHSIM_FST_INCLUDE),-I$(GRHSIM_FST_INCLUDE),$(shell $(GRHSIM_BIN) --cflags))
 GRHSIM_FST_LDFLAGS := $(if $(GRHSIM_FST_LIB),$(GRHSIM_FST_LIB) -lz,$(shell $(GRHSIM_BIN) --ldflags))
 ifeq ($(and $(GRHSIM_FST_CFLAGS),$(GRHSIM_FST_LDFLAGS)),)

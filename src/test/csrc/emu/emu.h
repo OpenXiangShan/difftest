@@ -32,10 +32,6 @@ private:
   bool force_dump_wave = false;
   CommonArgs args;
   LightSSS *lightsss = NULL;
-#if VM_COVERAGE == 1
-  VerilatedCovContext *coverage = NULL;
-#endif // VM_COVERAGE
-
   // emu control variable
   uint64_t cycles;
   int trapCode;
@@ -76,10 +72,6 @@ private:
 
   const char *cycle_wavefile(uint64_t cycles);
 
-#if VM_COVERAGE == 1
-  void save_coverage();
-#endif
-
   void fork_child_init();
   inline bool is_fork_child() {
     return lightsss->is_child();
@@ -107,6 +99,7 @@ public:
   }
   int tick();
   int is_finished();
+  bool flush_coverage() const;
   int is_good();
 };
 

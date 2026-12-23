@@ -2,7 +2,7 @@
 # -*- coding: UTF-8 -*-
 
 #***************************************************************************************
-# Copyright (c) 2020-2025 Institute of Computing Technology, Chinese Academy of Sciences
+# Copyright (c) 2020-2026 Institute of Computing Technology, Chinese Academy of Sciences
 # Copyright (c) 2020-2021 Peng Cheng Laboratory
 #
 # DiffTest is licensed under Mulan PSL v2.
@@ -112,7 +112,9 @@ if __name__ == "__main__":
     assert len(sys.argv) == 2, "Expect input_dir (also used as output_dir)"
     input_dir = sys.argv[1]
     for filename in os.listdir(input_dir):
-        if filename.endswith('.v') or filename.endswith('.sv'):
+        if filename.endswith(('_annotated.v', '_annotated.sv')):
+            continue
+        if filename.endswith(('.v', '.sv')):
             input_file = os.path.join(input_dir, filename)
             names = filename.split(".")
             output_filename = ".".join(names[:-1]) + "_annotated." + names[-1]

@@ -1,5 +1,5 @@
 /***************************************************************************************
-* Copyright (c) 2020-2023 Institute of Computing Technology, Chinese Academy of Sciences
+* Copyright (c) 2020-2026 Institute of Computing Technology, Chinese Academy of Sciences
 * Copyright (c) 2020-2022 Peng Cheng Laboratory
 *
 * DiffTest is licensed under Mulan PSL v2.
@@ -59,6 +59,7 @@ int main(int argc, const char *argv[]) {
     emu->tick();
   }
   bool is_good = emu->is_good();
+  is_good &= emu->flush_coverage();
   delete emu;
 
 #ifdef FUZZER_LIB
