@@ -132,8 +132,8 @@ C2H reads start only when the host requests the stream. Both daemons run a
 Short reads preserve byte order; XDMA idle/timeout flushes emit only whole
 packets and deliver `FRAME_EOF(ETIMEDOUT)` so `fpga-host` keeps ForkREF draining
 alive. `fpga-gbus-relay` validates Z16 frame headers before issuing hardware
-`CONSUME`, keeps the C2H socket open on clean `HOST_IO_ILA_TRIGGER` stop so fork
-checkers finish draining, and supports `H2C` workload writes and 32-bit BAR
-reads/writes over the control channel. The transport is unencrypted and intended
+`CONSUME`, handles `STOP_STREAM` on the control channel to stop C2H and return
+final hardware verification status before `HOST_IO_LINK_ENABLE=0`, and supports
+`H2C` workload writes and 32-bit BAR reads/writes over the control channel. The transport is unencrypted and intended
 for a trusted internal network or tunnel; the shared token prevents accidental
 cross-session attachment.

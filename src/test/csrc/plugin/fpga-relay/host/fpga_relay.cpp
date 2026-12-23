@@ -17,7 +17,11 @@
 #include "wire.h"
 #include "xdma.h"
 #include <algorithm>
+#include <atomic>
 #include <cstdlib>
+#include <new>
+#include <pthread.h>
+#include <sys/mman.h>
 using namespace fpga_relay;
 
 namespace {
@@ -67,10 +71,96 @@ struct ChannelDecoder {
       ZSTD_freeDCtx(dctx);
   }
 };
+struct SharedCommandLock {
+  pthread_mutex_t mutex;
+  std::atomic<bool> poisoned{false};
+};
+
+class CommandLockGuard {
+public:
+  explicit CommandLockGuard(SharedCommandLock *lock) : lock_(lock) {
+    if (!lock_) {
+      err_ = EINVAL;
+      return;
+    }
+    const int rc = pthread_mutex_lock(&lock_->mutex);
+    if (rc == EOWNERDEAD) {
+      // A forked child died mid-RPC; the shared control TCP stream may be desynchronized.
+      lock_->poisoned.store(true, std::memory_order_release);
+      pthread_mutex_consistent(&lock_->mutex);
+      pthread_mutex_unlock(&lock_->mutex);
+      err_ = EIO;
+      return;
+    }
+    if (rc != 0) {
+      err_ = rc;
+      return;
+    }
+    if (lock_->poisoned.load(std::memory_order_acquire)) {
+      pthread_mutex_unlock(&lock_->mutex);
+      err_ = EIO;
+      return;
+    }
+    locked_ = true;
+  }
+
+  ~CommandLockGuard() {
+    if (locked_)
+      pthread_mutex_unlock(&lock_->mutex);
+  }
+
+  bool ok() const {
+    return locked_;
+  }
+  int error() const {
+    return err_;
+  }
+
+  CommandLockGuard(const CommandLockGuard &) = delete;
+  CommandLockGuard &operator=(const CommandLockGuard &) = delete;
+
+private:
+  SharedCommandLock *lock_ = nullptr;
+  int err_ = 0;
+  bool locked_ = false;
+};
+
+static SharedCommandLock *create_shared_command_lock() {
+  void *mem = mmap(nullptr, sizeof(SharedCommandLock), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+  require(mem != MAP_FAILED, "relay shared command lock mmap");
+  auto *lock = new (mem) SharedCommandLock();
+  pthread_mutexattr_t attr;
+  int err = pthread_mutexattr_init(&attr);
+  if (!err) {
+    err = pthread_mutexattr_setpshared(&attr, PTHREAD_PROCESS_SHARED);
+    if (!err)
+      err = pthread_mutexattr_setrobust(&attr, PTHREAD_MUTEX_ROBUST);
+    if (!err)
+      err = pthread_mutex_init(&lock->mutex, &attr);
+    pthread_mutexattr_destroy(&attr);
+  }
+  if (err) {
+    munmap(mem, sizeof(SharedCommandLock));
+    errno = err;
+    require(false, "relay shared command lock init");
+  }
+  return lock;
+}
 } // namespace
 
 struct FpgaRelayClient::Impl {
+  pid_t owner = 0;
+  SharedCommandLock *command_lock = nullptr;
   std::vector<std::unique_ptr<ChannelDecoder>> decoders;
+
+  explicit Impl(pid_t owner_pid) : owner(owner_pid), command_lock(create_shared_command_lock()) {}
+  ~Impl() {
+    if (command_lock) {
+      if (getpid() == owner)
+        pthread_mutex_destroy(&command_lock->mutex);
+      munmap(command_lock, sizeof(SharedCommandLock));
+    }
+  }
 };
 
 static int handle_eof_frame(ChannelDecoder *dec, uint32_t aux, size_t payload_size) {
@@ -299,7 +389,7 @@ FpgaRelayClient::FpgaRelayClient(size_t packet_bytes, unsigned channels) : owner
     }
     started.resize(channels);
     offset.resize(channels);
-    impl = std::make_unique<Impl>();
+    impl = std::make_unique<Impl>(owner);
     impl->decoders.reserve(channels);
     for (unsigned i = 0; i < channels; ++i)
       impl->decoders.push_back(std::make_unique<ChannelDecoder>());
@@ -408,7 +498,11 @@ ssize_t FpgaRelayClient::read(unsigned channel, void *buffer, size_t size) {
 }
 
 ssize_t FpgaRelayClient::write(const void *buffer, size_t size) {
-  std::lock_guard<std::mutex> lock(commands);
+  CommandLockGuard lock(impl ? impl->command_lock : nullptr);
+  if (!lock.ok()) {
+    errno = lock.error();
+    return -1;
+  }
   size = std::min<size_t>(size, MAX_BLOCK);
   uint32_t status, written;
   if (!put(control, H2C) || !put(control, size) || !io(control, const_cast<void *>(buffer), size, true) ||
@@ -422,7 +516,11 @@ ssize_t FpgaRelayClient::write(const void *buffer, size_t size) {
 }
 
 uint32_t FpgaRelayClient::read32(uint64_t address) {
-  std::lock_guard<std::mutex> lock(commands);
+  CommandLockGuard lock(impl ? impl->command_lock : nullptr);
+  if (!lock.ok()) {
+    errno = lock.error();
+    require(false, "relay control lock");
+  }
   uint32_t status, value;
   require(address <= UINT32_MAX && address % 4 == 0, "relay MMIO address");
   require(put(control, READ32) && put(control, address) && get(control, status) && get(control, value), "relay read32");
@@ -432,11 +530,39 @@ uint32_t FpgaRelayClient::read32(uint64_t address) {
 }
 
 void FpgaRelayClient::write32(uint64_t address, uint32_t value) {
-  std::lock_guard<std::mutex> lock(commands);
+  CommandLockGuard lock(impl ? impl->command_lock : nullptr);
+  if (!lock.ok()) {
+    errno = lock.error();
+    require(false, "relay control lock");
+  }
   uint32_t status;
   require(address <= UINT32_MAX && address % 4 == 0, "relay MMIO address");
   uint32_t request[] = {htonl(WRITE32), htonl(static_cast<uint32_t>(address)), htonl(value)};
   require(io(control, request, sizeof(request), true) && get(control, status), "relay write32");
   errno = status;
   require(!status, "relay device write32");
+}
+
+bool FpgaRelayClient::finish_stream() {
+  if (getpid() != owner || control < 0)
+    return true;
+  stop();
+  CommandLockGuard lock(impl ? impl->command_lock : nullptr);
+  if (!lock.ok()) {
+    fprintf(stderr, "[fpga-host] relay finish_stream lock failed: %s\n", strerror(lock.error()));
+    errno = lock.error();
+    return false;
+  }
+  uint32_t request[] = {htonl(STOP_STREAM), htonl(0)};
+  uint32_t status = 0;
+  if (!io(control, request, sizeof(request), true) || !get(control, status)) {
+    fprintf(stderr, "[fpga-host] relay finish_stream RPC failed: %s\n", strerror(errno ? errno : EPROTO));
+    return false;
+  }
+  if (status != 0) {
+    errno = static_cast<int>(status);
+    fprintf(stderr, "[fpga-host] relay daemon reported final stream verification error: %s\n", strerror(errno));
+    return false;
+  }
+  return true;
 }

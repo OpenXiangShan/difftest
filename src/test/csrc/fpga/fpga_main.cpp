@@ -353,6 +353,10 @@ void fpga_finish() {
   }
 #endif // CONFIG_DIFFTEST_PERFCNT
 
+  // Stop the C2H stream and check final daemon status before HOST_IO_LINK_ENABLE=false resets RTL state.
+  if (!xdma_device->finish_stream() && signal_num == 0)
+    fpga_result = FPGA_FAIL;
+
   // Disable the DiffTest link after receiver/worker threads stop, before
   // transport teardown and any ILA upload.
   xdma_device->fpga_io(HOST_IO_LINK_ENABLE, false);

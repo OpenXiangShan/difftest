@@ -87,7 +87,6 @@ constexpr uint32_t GBUS_C2H_POLL_US = 100U;
 constexpr uint32_t GBUS_C2H_SLOT_READ_RETRIES = 2U;
 
 constexpr uint32_t HOST_IO_CFG_RESET_ADDR = 0x00U;
-constexpr uint32_t HOST_IO_ILA_TRIGGER_ADDR = 0x0cU;
 constexpr uint32_t HOST_IO_MEM_INIT_ADDR = 0x20U;
 constexpr uint32_t HOST_IO_MEM_H2C_ADDR = 0x28U;
 constexpr uint32_t HOST_IO_ILA_SIZE_ADDR = 0x3cU;
@@ -306,7 +305,7 @@ std::string create_dma_dir() {
 }
 
 void run_c2h_stream(int sock, GbusContext &gbus, const PacketLayout &layout, const RelayConfig &cfg,
-                    std::atomic<bool> &stopping) {
+                    std::atomic<bool> &stopping, std::atomic<uint32_t> &stream_status) {
   tune_socket(sock, false);
   const size_t packet = layout.packet_bytes();
   const size_t max_slab_pkts = std::max<size_t>(1, MAX_BLOCK / packet);
@@ -348,6 +347,7 @@ void run_c2h_stream(int sock, GbusContext &gbus, const PacketLayout &layout, con
     const std::string dma_dir = create_dma_dir();
     if (dma_dir.empty()) {
       fprintf(stderr, "[gbus-relay] failed to create temporary DMA directory\n");
+      stream_status.store(EIO, std::memory_order_release);
       std::lock_guard<std::mutex> lk(slot_mu);
       slot_q.push_back(SlotItem{0, 0, {}, EIO, true});
       slot_cv.notify_all();
@@ -360,6 +360,7 @@ void run_c2h_stream(int sock, GbusContext &gbus, const PacketLayout &layout, con
       fprintf(stderr, "[gbus-relay] arm C2H failed (attempts=%u)\n", arm_attempts);
       ::unlink(dma_path.c_str());
       ::rmdir(dma_dir.c_str());
+      stream_status.store(EIO, std::memory_order_release);
       std::lock_guard<std::mutex> lk(slot_mu);
       slot_q.push_back(SlotItem{0, 0, {}, EIO, true});
       slot_cv.notify_all();
@@ -378,8 +379,11 @@ void run_c2h_stream(int sock, GbusContext &gbus, const PacketLayout &layout, con
           slot_q.back().error == ETIMEDOUT && !slot_q.back().eof) {
         return; // coalesce adjacent idle timeouts
       }
-      if (is_eof)
+      if (is_eof) {
         terminal_error = true;
+        if (err != 0)
+          stream_status.store(err, std::memory_order_release);
+      }
       slot_q.push_back(SlotItem{expected, 0, {}, err, is_eof});
       slot_cv.notify_all();
     };
@@ -566,6 +570,7 @@ void run_c2h_stream(int sock, GbusContext &gbus, const PacketLayout &layout, con
             if (!decoder.decode_validated_frame(
                     frame, [&](const uint8_t *native) { accum.append(native, Z16Decoder::native_bytes); })) {
               fprintf(stderr, "[gbus-relay] Z16 decode failed at slot_seq=%u frame=%u\n", item.seq, i);
+              stream_status.store(EIO, std::memory_order_release);
               accum.flush(true);
               wire_q.push(FRAME_EOF, EIO, {});
               goto cleanup_compressor;
@@ -589,8 +594,8 @@ void run_c2h_stream(int sock, GbusContext &gbus, const PacketLayout &layout, con
     wire_q.request_stop();
   });
 
-  // Stage 3: async TCP sender (keep C2H open on clean stop so fork checkers can drain)
-  run_wire_sender(sock, wire_q, interrupted, stopping, true);
+  // Stage 3: async TCP sender
+  run_wire_sender(sock, wire_q, interrupted, stopping);
 
   request_stop();
   reader.join();
@@ -665,6 +670,7 @@ int main(int argc, char **argv) {
 
   int control = -1, c2h_sock = -1;
   std::atomic<bool> stopping{false};
+  std::atomic<uint32_t> stream_status{0};
   std::thread stream_thread;
   int result = 0;
 
@@ -699,9 +705,9 @@ int main(int argc, char **argv) {
     socket_timeout(c2h_sock);
 
     stream_thread = std::thread([&, layout]() {
-      if (!wait_stream_start(c2h_sock, interrupted, stopping, "[gbus-relay]"))
+      if (!wait_stream_start(c2h_sock, interrupted, gbus.c2h_stop, "[gbus-relay]"))
         return;
-      run_c2h_stream(c2h_sock, gbus, layout, cfg, stopping);
+      run_c2h_stream(c2h_sock, gbus, layout, cfg, stopping, stream_status);
     });
 
     serve_control_rpc(
@@ -710,11 +716,6 @@ int main(int argc, char **argv) {
         [&](uint32_t addr, uint32_t value) -> uint32_t {
           if (addr == HOST_IO_MEM_H2C_ADDR && value != 0)
             gbus.h2c_offset = 0;
-          if (addr == HOST_IO_ILA_TRIGGER_ADDR && value != 0) {
-            // Prevent the reader from preposting another blocking slot read
-            // while still forwarding the hardware trigger write for external ILA.
-            gbus.c2h_stop.store(true, std::memory_order_release);
-          }
           if (!gbus.reg_write(addr, value))
             return EIO;
           if (addr <= HOST_IO_ILA_SIZE_ADDR) {
@@ -740,6 +741,16 @@ int main(int argc, char **argv) {
           const bool ok = gbus.h2c_write(static_cast<const uint8_t *>(buf), size);
           written = ok ? size : 0U;
           return ok ? 0U : static_cast<uint32_t>(EIO);
+        },
+        [&]() -> uint32_t {
+          // Stop C2H and wait for the reader's final CONSUME/diagnostics check
+          // before the host clears HOST_IO_LINK_ENABLE in RTL.
+          gbus.c2h_stop.store(true, std::memory_order_release);
+          if (c2h_sock >= 0)
+            shutdown(c2h_sock, SHUT_RDWR);
+          if (stream_thread.joinable())
+            stream_thread.join();
+          return stream_status.load(std::memory_order_acquire);
         });
   } catch (const std::exception &e) {
     fprintf(stderr, "[gbus-relay] error: %s\n", e.what());

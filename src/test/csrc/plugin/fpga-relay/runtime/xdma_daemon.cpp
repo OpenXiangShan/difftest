@@ -268,7 +268,7 @@ static void stream_c2h(int sock, int device, const PacketLayout &layout, const R
   });
 
   // Stage 3: TCP sender
-  run_wire_sender(sock, wire_q, interrupted, stopping, false);
+  run_wire_sender(sock, wire_q, interrupted, stopping);
 
   request_stop();
   while (!reader_done.load(std::memory_order_acquire)) {
@@ -398,6 +398,15 @@ int main(int argc, char **argv) {
             written += static_cast<size_t>(n);
           }
           return status;
+        },
+        [&]() -> uint32_t {
+          stopping = true;
+          for (int sock: sockets)
+            shutdown(sock, SHUT_RDWR);
+          for (auto &worker: workers)
+            if (worker.joinable())
+              worker.join();
+          return 0;
         });
   } catch (const std::exception &e) {
     fprintf(stderr, "XDMA relay: %s\n", e.what());
@@ -411,7 +420,8 @@ int main(int argc, char **argv) {
   for (int sock: sockets)
     shutdown(sock, SHUT_RDWR);
   for (auto &worker: workers)
-    worker.join();
+    if (worker.joinable())
+      worker.join();
   for (int sock: sockets)
     close(sock);
   for (int device: devices)

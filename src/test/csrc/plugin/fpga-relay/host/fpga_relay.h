@@ -17,7 +17,6 @@
 #define __FPGA_RELAY_CLIENT_H__
 #include <cstdint>
 #include <memory>
-#include <mutex>
 #include <sys/types.h>
 #include <vector>
 
@@ -53,6 +52,7 @@ public:
   ssize_t write(const void *buffer, size_t size);
   uint32_t read32(uint64_t address);
   void write32(uint64_t address, uint32_t value);
+  bool finish_stream();
   void stop();
 
 private:
@@ -62,7 +62,6 @@ private:
   std::vector<int> streams;
   std::vector<uint8_t> started;
   std::vector<size_t> offset;
-  std::mutex commands;
   std::unique_ptr<Impl> impl;
 };
 #endif

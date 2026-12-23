@@ -38,7 +38,7 @@ inline volatile sig_atomic_t cancelled = 0;
 constexpr uint32_t MAGIC = 0x58445231;
 constexpr uint32_t MAX_BLOCK = 4 * 1024 * 1024;
 constexpr uint32_t MAX_PACKET = 1024 * 1024;
-constexpr uint32_t READ32 = 1, WRITE32 = 2, H2C = 3;
+constexpr uint32_t READ32 = 1, WRITE32 = 2, H2C = 3, STOP_STREAM = 4;
 
 // Stream handshake word and frame types on C2H data socket
 constexpr uint32_t STREAM_START = 2;

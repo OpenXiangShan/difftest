@@ -132,6 +132,10 @@ public:
 #endif // USE_THREAD_MEMPOOL
   }
 
+  bool finish_stream() override {
+    return relay ? relay->finish_stream() : true;
+  }
+
   void fpga_io(uint64_t address, uint32_t value) override {
     device_write(false, nullptr, address, value);
   }

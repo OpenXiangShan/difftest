@@ -359,7 +359,7 @@ inline void get_process_cpu_times(double &user_s, double &sys_s) {
 }
 
 inline void run_wire_sender(int sock, WireQueue &wire_q, const volatile sig_atomic_t &interrupted,
-                            const std::atomic<bool> &stopping, bool keep_open_on_stop) {
+                            const std::atomic<bool> &stopping) {
   while (!interrupted && !stopping.load(std::memory_order_acquire)) {
     WireItem w;
     const auto st = wire_q.pop_wait(std::chrono::milliseconds(50), w);
@@ -369,16 +369,8 @@ inline void run_wire_sender(int sock, WireQueue &wire_q, const volatile sig_atom
         break;
       continue;
     }
-    if (st == WireQueue::PopStatus::Stopped) {
-      if (!keep_open_on_stop)
-        break;
-      // Keep C2H socket open after clean ILA_TRIGGER stop so fork checkers
-      // can finish draining before fpga-host closes the connection.
-      pollfd p{sock, POLLIN, 0};
-      if (poll(&p, 1, 50) > 0)
-        break;
-      continue;
-    }
+    if (st == WireQueue::PopStatus::Stopped)
+      break;
 
     pollfd p{sock, POLLIN, 0};
     if (poll(&p, 1, 0) > 0)
@@ -390,9 +382,9 @@ inline void run_wire_sender(int sock, WireQueue &wire_q, const volatile sig_atom
   }
 }
 
-template <typename RegReadFn, typename RegWriteFn, typename H2cWriteFn>
+template <typename RegReadFn, typename RegWriteFn, typename H2cWriteFn, typename StopStreamFn>
 inline void serve_control_rpc(int control, const volatile sig_atomic_t &interrupted, RegReadFn &&reg_read,
-                              RegWriteFn &&reg_write, H2cWriteFn &&h2c_write) {
+                              RegWriteFn &&reg_write, H2cWriteFn &&h2c_write, StopStreamFn &&stop_stream) {
   while (!interrupted) {
     pollfd p{control, POLLIN, 0};
     if (poll(&p, 1, 50) <= 0)
@@ -420,6 +412,10 @@ inline void serve_control_rpc(int control, const volatile sig_atomic_t &interrup
       size_t written = 0;
       const uint32_t status = h2c_write(buffer.get(), addr_or_sz, written);
       if (!put(control, status) || !put(control, static_cast<uint32_t>(written)))
+        break;
+    } else if (op == STOP_STREAM) {
+      const uint32_t status = stop_stream();
+      if (!put(control, status))
         break;
     } else {
       errno = EPROTO;
