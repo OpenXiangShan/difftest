@@ -18,6 +18,7 @@
 #include <string>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 #include <vector>
 
@@ -182,6 +183,61 @@ History *history = nullptr;
 std::string directory, trace_path;
 bool private_trace, failed;
 constexpr auto PER_FILE = RefDriveTraceEntry::PER_FILE;
+
+bool wait_child(pid_t pid) {
+  int status;
+  return TEMP_FAILURE_RETRY(waitpid(pid, &status, 0)) == pid && status == 0;
+}
+
+void release(Boundary &base, bool replay = false) {
+  if (!base.pid)
+    return;
+  base.replay = replay;
+  sem_post(&base.wake);
+  if (!wait_child(base.pid)) {
+    fprintf(stderr, "[HISTORY_ERROR] checker pid=%d window=%lu\n", base.pid, base.pos.window);
+    failed = true;
+  }
+  base.pid = 0;
+}
+
+// Keep a state strictly before the target to find the first window reaching it.
+void trim(uint64_t target) {
+  auto &first = history->first;
+  const auto old_file = history->at(first).pos.window / PER_FILE;
+  for (auto i = first + 1; i <= history->last; ++i) {
+    const auto &base = history->at(i);
+    if (options.count(base.pos) >= target)
+      break;
+    if (base.pid) {
+      release(history->at(first));
+      first = i;
+    }
+  }
+  if (private_trace) {
+    const auto keep = history->at(first).pos.window / PER_FILE;
+    for (auto i = old_file; i < keep; ++i)
+      unlink((trace_path + "/" + std::to_string(i) + DiffTrace<RefDriveTraceEntry>::suffix).c_str());
+  }
+}
+
+void select_targets() {
+  const auto end = options.count(history->at(history->last).pos);
+  const auto n = options.candidates(end);
+  for (unsigned i = 0; i < n; ++i) {
+    const auto target = options.target(end, i);
+    if (!target) {
+      fprintf(stderr, "[HISTORY_UNAVAILABLE] offset=%lu trusted_end=%lu\n", options.offsets[i], end);
+      failed = true;
+      continue;
+    }
+    history->targets[history->selected++] = target;
+    if (!options.offsets.empty())
+      fprintf(stderr, "[HISTORY_OFFSET] offset=%lu trusted_end=%lu requested=%lu\n", options.offsets[i], end, target);
+  }
+  if (history->selected)
+    trim(history->targets[0]);
+}
 } // namespace
 
 bool checkpoint_history_enabled() {
@@ -218,19 +274,73 @@ bool checkpoint_history_init(const CommonArgs &args, const char *spec) {
   return true;
 }
 
+bool checkpoint_history_accept(uint64_t seq, CheckpointPosition end, pid_t pid, const DifftestStateHash *hash) {
+  auto &base = history->at(seq + 1);
+  base.pos = end;
+  base.pid = pid;
+  base.hash = hash ? std::optional(*hash) : std::nullopt;
+  history->last = seq + 1;
+  const auto first = options.target(options.count(end), 0);
+  trim(first);
+  // Keep at most one live accepted base per stride bucket after history->first
+  // so retained COW bases stay bounded by <= keep + 2 after trimming.
+  if (pid) {
+    const auto stride = options.stride();
+    const auto bucket = options.count(end) / stride;
+    for (auto i = history->last - 1; i > history->first; --i) {
+      auto &prev = history->at(i);
+      if (!prev.pid)
+        continue;
+      if (options.count(prev.pos) / stride == bucket)
+        release(prev);
+      break;
+    }
+  }
+  fprintf(stderr, "[HISTORY_ACCEPT] segment=%lu end_cycle=%lu end_window=%lu pid=%d base_window=%lu\n", seq, end.cycle,
+          end.window, pid, history->at(history->first).pos.window);
+  if (history->last - history->first >= MAX_BASES) {
+    fprintf(stderr, "[HISTORY_PRESSURE] first_target=%lu max_bases=%u\n", first, MAX_BASES);
+    failed = true;
+  }
+  return !failed;
+}
+
+[[noreturn]] void checkpoint_history_wait(uint64_t seq, RefProxy *proxy) {
+  auto &base = history->at(seq + 1);
+  (void)proxy;
+  g_packet_pool->cleanup();
+  g_packet_pool = nullptr;
+  closefrom(3);
+  if (TEMP_FAILURE_RETRY(sem_wait(&base.wake)))
+    _exit(1);
+  _exit(0);
+}
+
 bool checkpoint_history_finish(bool export_requested) {
   const bool trace_ok = difftest_refdrive_trace_finish();
   if (export_requested && signal_num) {
     fprintf(stderr, "[HISTORY_CANCELLED] signal=%d export=0\n", signal_num);
     export_requested = false;
   }
-  if (export_requested && !trace_ok) {
-    fprintf(stderr, "[HISTORY_ERROR] trace write failed\n");
-    failed = true;
+  const auto end = history->at(history->last).pos.window;
+  if (export_requested) {
+    if (!trace_ok) {
+      fprintf(stderr, "[HISTORY_ERROR] trace write failed\n");
+      failed = true;
+    } else if (difftest_refdrive_trace_windows() < end) {
+      fprintf(stderr, "[HISTORY_ERROR] trace ends before window=%lu\n", end);
+      failed = true;
+    } else {
+      select_targets();
+    }
   }
+  auto &base = history->at(history->first);
+  for (auto i = history->first + 1; i <= history->last; ++i)
+    release(history->at(i));
+  release(base);
   if (private_trace) {
     const auto last = difftest_refdrive_trace_windows() / PER_FILE;
-    for (auto i = history->at(history->first).pos.window / PER_FILE; i <= last; ++i)
+    for (auto i = base.pos.window / PER_FILE; i <= last; ++i)
       unlink((trace_path + "/" + std::to_string(i) + DiffTrace<RefDriveTraceEntry>::suffix).c_str());
     rmdir(trace_path.c_str());
   }
