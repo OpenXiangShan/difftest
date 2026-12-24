@@ -250,6 +250,7 @@ object Gateway {
       }
       val endpoint = Module(new GatewayEndpoint(instanceWithDelay.toSeq, config))
       endpoint.in := gatewayIn
+      endpoint.dutClock.foreach(_ := Module.clock)
       val numCores = instances.count(_.isUniqueIdentifier)
       GatewayResult(
         vMacros = Seq(s"CONFIG_DIFFTEST_INTERFACE_WIDTH ${gatewayIn.getWidth / numCores}"),
@@ -279,6 +280,10 @@ object Gateway {
 
 class GatewayEndpoint(instanceWithDelay: Seq[(DifftestBundle, Int)], config: GatewayConfig) extends Module {
   val in = IO(Input(UInt(instanceWithDelay.map(_._1.getWidth).sum.W)))
+  // Reuse the enclosing gated DUT clock (SimTop.clock / SOC_GATED_CLK) for FPGA
+  // DelayReg and Preprocess payload registers instead of fanning out fabric CE
+  // or inserting a second BUFGCE tree.
+  val dutClock = Option.when(config.hasClockGate && config.isFPGA && !config.traceLoad)(IO(Input(Clock())))
   val in_bundle = in.asTypeOf(MixedVec(instanceWithDelay.map(_._1)))
   val decoupledIn = Wire(Decoupled(chiselTypeOf(in_bundle)))
   val clockEnable = Option.when(config.hasClockGate)(IO(Output(Bool())))
@@ -288,25 +293,36 @@ class GatewayEndpoint(instanceWithDelay: Seq[(DifftestBundle, Int)], config: Gat
   val fpgaIlaSize = Option.when(config.isFPGA)(IO(Input(UInt(32.W))))
   val ilaReached = Option.when(config.isFPGA) {
     val cycleCnt = in_bundle.collect { case trap: DiffTrapEvent => trap.cycleCnt }.head
-    fpgaIlaSize.get =/= 0.U && cycleCnt.pad(65) >= (fpgaIlaBase.get +& fpgaIlaSize.get)
+    // Use strict `>` so the boundary beat at `base + size` still fires once on
+    // the shared gated DUT clock (freezing the CPU at `base + size + 1`),
+    // allowing the host to observe the boundary event and advance `fpgaIlaBase`
+    // even for `--ila-size=1` without a separate clock gate.
+    fpgaIlaSize.get =/= 0.U && cycleCnt.pad(65) > (fpgaIlaBase.get +& fpgaIlaSize.get)
   }
-  // clockEnable should hold with one cycle fire to sample signals
-  decoupledIn.valid := !reset.asBool
+  val ilaBlocked = ilaReached.getOrElse(false.B)
+  // Freeze decoupledIn.valid and CPU clockEnable in lockstep on ilaReached so
+  // CPU, DelayReg, and Preprocess payload stay cycle-aligned on the single
+  // gated DUT clock without draining an extra beat while the CPU is stopped.
+  decoupledIn.valid := !reset.asBool && !ilaBlocked
   clockEnable.foreach { ce =>
-    val ready = decoupledIn.ready
-    val valid = RegInit(true.B)
-    decoupledIn.valid := !reset.asBool && valid
-    when(ready) { valid := false.B } // fire to clear valid
-    when(ce) { valid := true.B } // setup valid for next cycle
-    ce := ((!valid || ready) && !ilaReached.getOrElse(false.B)) || reset.asBool
+    ce := (decoupledIn.ready && !ilaBlocked) || reset.asBool
   }
 
   if (config.traceLoad) {
     decoupledIn.bits := in_bundle
   } else {
-    val delayed = MixedVecInit(
-      in_bundle.zip(instanceWithDelay.map(_._2)).map { case (i, d) => Delayer(i, d, decoupledIn.fire) }.toSeq
-    )
+    val delayed = dutClock match {
+      case Some(clk) =>
+        withClock(clk) {
+          MixedVecInit(
+            in_bundle.zip(instanceWithDelay.map(_._2)).map { case (i, d) => Delayer(i, d, true.B) }.toSeq
+          )
+        }
+      case None =>
+        MixedVecInit(
+          in_bundle.zip(instanceWithDelay.map(_._2)).map { case (i, d) => Delayer(i, d, decoupledIn.fire) }.toSeq
+        )
+    }
     if (config.traceDump) Trace(delayed)
     decoupledIn.bits := delayed
   }
@@ -316,7 +332,7 @@ class GatewayEndpoint(instanceWithDelay: Seq[(DifftestBundle, Int)], config: Gat
   }
 
   val preprocessed = if (config.needPreprocess) {
-    Preprocess(decoupledIn, config)
+    Preprocess(decoupledIn, config, dutClock)
   } else {
     decoupledIn
   }

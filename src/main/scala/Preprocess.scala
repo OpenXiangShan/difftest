@@ -26,8 +26,10 @@ object Preprocess {
   def apply(
     bundles: DecoupledIO[MixedVec[DifftestBundle]],
     config: GatewayConfig,
+    dataClock: Option[Clock] = None,
   ): DecoupledIO[MixedVec[DifftestBundle]] = {
-    val module = Module(new PreprocessEndpoint(chiselTypeOf(bundles.bits).toSeq, config))
+    val module = Module(new PreprocessEndpoint(chiselTypeOf(bundles.bits).toSeq, config, dataClock.isDefined))
+    module.dataClock.zip(dataClock).foreach { case (port, clk) => port := clk }
     module.in <> bundles
     module.out
   }
@@ -104,10 +106,12 @@ object Preprocess {
   }
 }
 
-class PreprocessEndpoint(bundles: Seq[DifftestBundle], config: GatewayConfig) extends Module {
+class PreprocessEndpoint(bundles: Seq[DifftestBundle], config: GatewayConfig, useGatedDataClock: Boolean = false)
+  extends Module {
   val in = IO(Flipped(Decoupled(MixedVec(bundles))))
+  val dataClock = Option.when(useGatedDataClock)(IO(Input(Clock())))
   val pipelined = Wire(Decoupled(MixedVec(bundles)))
-  PipelineConnect(in, pipelined, pipelined.fire)
+  PipelineConnect(in, pipelined, pipelined.fire, dataClock)
 
   val replaceReg = if (!config.softArchUpdate && pipelined.bits.exists(_.desiredCppName == "pregs_xrf")) {
     // extract ArchReg in Hardware
