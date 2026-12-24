@@ -47,6 +47,7 @@ enum {
   OPT_NO_LINK,
   OPT_XDMA_BATCH_READ,
   OPT_ILA_SIZE,
+  OPT_TAKE_CPT,
 #endif
   OPT_CORE_CLOCK_HALF_PERIOD,
   OPT_ACCELERATOR_CLOCK_HALF_PERIOD,
@@ -166,6 +167,7 @@ static inline void print_help(const char *file) {
 #ifdef FPGA_HOST
   printf("      --no-link              disable DiffTest transport (implies --no-diff)\n");
   printf("      --xdma-batch-read      enable C2H batch reads for local single-channel XDMA with a packet pool\n");
+  printf("      --take-cpt=SPEC        FORK checkpoints: [instr:|cycle:](N|-N[,-N]...) (default: instr, K/M/B)\n");
   printf("      --ila-size=N           maximum DUT cycles ahead of SLOW, 0 disables (default)\n");
 #endif
   printf("      --no-squash            disable squash\n");
@@ -257,6 +259,7 @@ CommonArgs parse_args(int argc, const char *argv[]) {
     { "no-link",           0, NULL, OPT_NO_LINK },
     { "xdma-batch-read",   0, NULL, OPT_XDMA_BATCH_READ },
     { "ila-size",          1, NULL, OPT_ILA_SIZE },
+    { "take-cpt",          1, NULL, OPT_TAKE_CPT },
 #endif
 #ifdef CONFIG_DIFFTEST_FAST_REF
     { "ref-mode",          1, NULL, OPT_REF_MODE },
@@ -455,6 +458,7 @@ CommonArgs parse_args(int argc, const char *argv[]) {
         args.enable_link = false;
         args.enable_diff = false;
         continue;
+      case OPT_TAKE_CPT: args.take_cpt = optarg; continue;
 #endif
       case OPT_CPU_AXI_DELAY: {
         long long cpu_axi_delay = atoll_strict(optarg, "cpu-axi-delay");
@@ -568,6 +572,15 @@ CommonArgs parse_args(int argc, const char *argv[]) {
     exit(EXIT_FAILURE);
   }
 #endif
+#ifdef CONFIG_DIFFTEST_FORK_REF
+  const bool can_capture = args.enable_diff && args.ref_mode == RefMode::FORK;
+#else
+  const bool can_capture = false;
+#endif
+  if (args.take_cpt && !can_capture) {
+    fprintf(stderr, "[ERROR] FPGA checkpoints require REF checking with --ref-mode=fork\n");
+    exit(EINVAL);
+  }
   if (args.ila_size && (!args.enable_diff || !args.enable_link || args.refdrive_trace_name)) {
     fprintf(stderr, "[ERROR] --ila-size requires REF checking and cannot use RefDriveTrace\n");
     exit(EINVAL);

@@ -98,6 +98,7 @@ struct CommonArgs {
   bool enable_link = true;
   bool xdma_batch_read = false;
   uint32_t ila_size = 0;
+  const char *take_cpt = nullptr;
 #endif
   bool enable_squash = true;
   uint8_t squash_size = 255;
