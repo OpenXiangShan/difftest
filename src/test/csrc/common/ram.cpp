@@ -473,7 +473,7 @@ void dramsim3_init(const char *config_file, const char *out_dir) {
 
   std::cout << "DRAMSIM3 config: " << config_file << std::endl;
   std::cout << "DRAMSIM3 outdir: " << out_dir << std::endl;
-  dram = new ComplexCoDRAMsim3(config_file, out_dir);
+  dram = new ComplexCoDRAMsim3(config_file, out_dir, 100);
   // dram = new SimpleCoDRAMsim3(90);
 }
 
