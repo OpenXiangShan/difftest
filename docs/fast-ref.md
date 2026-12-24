@@ -38,3 +38,42 @@ make fpga-build FPGA=1 DIFFTEST_FAST_REF=1 DIFFTEST_FORK_REF=1 USE_THREAD_MEMPOO
 `--ila-size N` (default `0`, disabled) limits DUT cycles ahead of the SLOW-checked base, which Host advances after successful checking.
 
 Instruction-budget endpoints drain the verified prefix while remaining `EXCEED` (host exit 1); they are not GoodTrap or workload completion.
+
+## FORK checkpoints
+
+Add `--take-cpt=SPEC` in `--ref-mode fork` with a FastREF shared library exporting `difftest_trigger_checkpoint` (with single-file PMEM zstd support) to capture restorable checkpoints without writing images during normal execution.
+
+### Usage modes
+
+`--take-cpt=[instr:|cycle:](N|-N[,-N]...)` supports 4 forms (2 target modes x 2 units). The default unit is retired DUT instructions (`instr:`), and all numbers accept `K`, `M`, or `B` suffixes:
+
+| Mode | Argument | Behavior |
+|---|---|---|
+| Instruction grid (default) | `--take-cpt=50M` or `--take-cpt=instr:50M` | Keep the last `FPGA_CPT_KEEP` multiples of `50M` retired instructions at or before the verified stop. |
+| Cycle grid | `--take-cpt=cycle:2M` | Keep the last `FPGA_CPT_KEEP` multiples of `2M` DUT cycles at or before the verified stop. |
+| Instruction offsets | `--take-cpt=-1K,-2K,-10K` or `--take-cpt=instr:-1K,-2K,-10K` | Capture up to `FPGA_CPT_KEEP` points measured backward from the verified stop (`stop - 10K`, `stop - 2K`, `stop - 1K` instructions). |
+| Cycle offsets | `--take-cpt=cycle:-1K,-2K,-10K` | Same as above, measured backward in DUT cycles from the verified stop. |
+
+```bash
+# Capture the last 10 checkpoints on a 50M-instruction grid if a failure occurs
+./build/fpga-host -i workload.bin --ref-mode fork --take-cpt=50M
+
+# Capture fine-grained checkpoints 1K, 2K, and 10K instructions before a failure
+./build/fpga-host -i workload.bin --ref-mode fork --take-cpt=-1K,-2K,-10K
+
+# Capture checkpoints at a fixed instruction budget (-I takes an integer count)
+./build/fpga-host -i workload.bin --ref-mode fork -I 3000000000 --take-cpt=50M
+```
+
+### Environment variables
+
+| Variable | Default | Max | Purpose |
+|---|---:|---:|---|
+| `FPGA_CPT_KEEP` | `10` | `32` | Number of grid checkpoints to keep, or maximum number of relative offsets. |
+| `FPGA_CPT_WRITERS` | `2` | `32` | Maximum concurrent copy-on-write image writer processes during export. |
+
+### Behavior and output
+
+- **When export runs:** Triggered on DiffTest mismatch, a terminal failure observable by the FPGA host, or a bounded instruction stop (`-I` / `EXCEED`). Skipped on `Good Trap` or external `SIGINT`/`SIGTERM` before export begins (a second signal force-exits and may leave partial temporary files).
+- **Runtime retention:** The receiver records a private RefDriveTrace alongside FAST and SLOW (an explicit `--dump-refdrive-trace=DIR` keeps the full trace). At most `keep + 2` accepted checkpoint bases remain live after trimming (excluding in-flight checkers and export writers), while older checkers and private trace chunks are released. History metadata holds up to 1024 retained segment boundaries; reaching the limit logs `[HISTORY_PRESSURE]`, terminates the FORK run with a `MISMATCH` verdict (host exit 1), and attempts to export checkpoints from the verified prefix.
+- **Stop-time replay & logs:** On stop, one retained checker replays from its verified boundary (or the supervisor replays from boot), forks bounded COW writers at selected windows, validates state and store hashes for each complete replayed segment, and atomically renames each completed image into the directory printed by `[HISTORY_INIT]`. Each target selects the first window reaching it and logs `[HISTORY_PRECISION]` (window rounding is logged, not rejected). Duplicate windows and M-mode targets are skipped; any offset `>= stop` marks export incomplete while still publishing remaining valid targets. `[HISTORY_FINISH]` reports `selected` and `published` counts separately from the FORK verdict.
