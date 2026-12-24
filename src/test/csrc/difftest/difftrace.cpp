@@ -1,6 +1,10 @@
 #include "difftrace.h"
+#ifdef CONFIG_IOTRACE_ZSTD
+#include "compress.h"
+#endif
 #include "reftrace/refdrive_trace.h"
 #include <limits.h>
+#include <stdexcept>
 #include <sys/stat.h>
 #include <sys/types.h>
 
@@ -17,7 +21,10 @@ DiffTrace<T>::DiffTrace(const char *_trace_name, bool is_read, uint64_t _buffer_
   }
   strcpy(trace_name, _trace_name);
 #ifdef CONFIG_IOTRACE_ZSTD
-  trace_zstd = new DiffTraceZstd(buffer_size);
+  trace_zstd = new DiffTraceZstd();
+  // Decode whole records in batches close to the zstd output block size.
+  if (is_read)
+    buffer_size = (ZSTD_DStreamOutSize() + sizeof(T) - 1) / sizeof(T);
 #endif
 }
 
@@ -98,15 +105,13 @@ template <typename T> bool DiffTrace<T>::trace_file_next() {
 #endif
 
   if (is_read) {
-    if (buffer) {
-      free(buffer);
-    }
 #ifndef CONFIG_IOTRACE_ZSTD
     FILE *file = fopen(filename, "rb");
     if (!file) {
       printf("File %s not found.\n", filename);
       exit(0);
     }
+    free(buffer);
     // check the number of traces
     fseek(file, 0, SEEK_END);
     buffer_size = ftell(file) / sizeof(T);
@@ -118,8 +123,10 @@ template <typename T> bool DiffTrace<T>::trace_file_next() {
     fclose(file);
     Info("Loading %lu traces from %s ...\n", buffer_size, filename);
 #else
-    buffer = (T *)calloc(buffer_size, sizeof(T));
-    trace_zstd->diff_IOtrace_load((char *)buffer, sizeof(T));
+    if (!buffer) {
+      buffer = (T *)calloc(buffer_size, sizeof(T));
+    }
+    trace_zstd->diff_IOtrace_load(buffer, buffer_size, sizeof(T));
 #endif // CONFIG_IOTRACE_ZSTD
   } else if (buffer_count > 0) {
     Info("Writing %lu traces to %s ...\n", buffer_count, filename);
@@ -144,11 +151,13 @@ void DiffTraceZstd::diff_zstd_next(const char *file_name, bool is_read) {
     io_trace_file.close();
   }
   if (is_read) {
-    io_trace_file.open(file_name, std::ios::binary | std::ios::in);
-    if (io_trace_file.is_open() == false) {
+    try {
+      reader = open_input(file_name);
+    } catch (const std::runtime_error &) {
       printf("Run %s not find,No more trace files.End simulation\n", file_name);
       exit(0);
     }
+    reader = wrap_decompressor(std::move(reader), CompressionKind::Zstd);
   } else {
     io_trace_file.open(file_name, std::ios::binary | std::ios::out);
   }
@@ -173,60 +182,13 @@ void DiffTraceZstd::diff_IOtrace_dump(const char *str, uint64_t len) {
   trace_cctx = NULL;
 }
 
-bool DiffTraceZstd::diff_IOtrace_load(char *buffer, uint64_t len) {
-  int result = diff_IOtrace_ZstdDcompress();
-  if (result != 0) {
-    need_load_new_file = true;
-    trace_load_len = 0;
-    return false;
-  } else {
-    uint64_t have_size = io_trace_buffer.size() / len;
-    uint64_t byte_size = have_size * len;
-    memcpy(buffer, io_trace_buffer.data(), byte_size);
-    trace_load_len = have_size;
-    // clear read data
-    io_trace_buffer.erase(io_trace_buffer.begin(), io_trace_buffer.begin() + byte_size);
-  }
-  return true;
-}
-
-int DiffTraceZstd::diff_IOtrace_ZstdDcompress() {
-  // Set up buffers
-  static const size_t inbufferSize = ZSTD_DStreamInSize(); // Use ZSTD's recommended output buffer size
-  static const size_t outbufferSize = ZSTD_DStreamOutSize();
-  std::vector<char> outputBuffer(outbufferSize);
-
-  if (trace_dctx == NULL) {
-    trace_dctx = ZSTD_createDCtx();
-  }
-  // Read and decompress data in a loop
-  ZSTD_outBuffer output = {outputBuffer.data(), outbufferSize, 0};
-
-  if (input.pos == input.size) {
-    inputBuffer.resize(inbufferSize);
-    input.src = inputBuffer.data();
-    io_trace_file.read(inputBuffer.data(), inbufferSize);
-    input.size = io_trace_file.gcount();
-    input.pos = 0;
-  }
-
-  // Always call the decoder, even when no new input was read: a previous call
-  // may have filled outputBuffer while leaving output pending inside the
-  // decoder, which has to be drained before the file can be considered
-  // exhausted.  `ret == 0` marks the end of a frame.
-  size_t ret = ZSTD_decompressStream(trace_dctx, &output, &input);
-  (void)ret;
-
-  io_trace_buffer.insert(io_trace_buffer.end(), outputBuffer.begin(), outputBuffer.begin() + output.pos);
-
-  // No input left and nothing produced: the current file is fully consumed.
-  if (input.size == 0 && output.pos == 0) {
-    ZSTD_freeDCtx(trace_dctx);
-    trace_dctx = NULL;
-    return 1;
-  }
-
-  return 0;
+void DiffTraceZstd::diff_IOtrace_load(void *buffer, size_t entries, size_t entry_size) {
+  // read_all joins short reads and drains consecutive frames into this batch.
+  const auto bytes = reader->read_all(buffer, entries * entry_size);
+  if (bytes % entry_size)
+    throw std::runtime_error("Incomplete zstd trace record");
+  trace_load_len = bytes / entry_size;
+  need_load_new_file = trace_load_len < entries;
 }
 #endif // CONFIG_IOTRACE_ZSTD
 
