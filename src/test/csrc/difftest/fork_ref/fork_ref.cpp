@@ -61,7 +61,8 @@ struct Segment {
   unsigned reader;
   std::atomic<pid_t> pid{0};
   std::atomic<uint64_t> end_window{OPEN_END};
-  bool fast_failed = false; // Published with end_window.
+  bool fast_failed = false;   // Published with end_window.
+  bool terminal_fail = false; // Do not promote after a terminal DUT failure.
   int fast_stamp, slow_stamp;
   DifftestStateHash fast_hash{}, slow_hash{};
   uint64_t checked_windows;
@@ -278,6 +279,12 @@ bool recover(uint64_t seq) {
   }
   // Publication is stopped, so no unseen fork or reader can appear now.
   const uint64_t end = control->head.load(std::memory_order_acquire);
+  // Keep the verified SLOW endpoint for export on a terminal DUT failure.
+  if (checkpoint_history_enabled() && candidate.terminal_fail) {
+    accept(seq);
+    fprintf(stderr, "REF failed FAST endpoint drained Segment=%lu Window=%lu\n", seq, trusted_windows);
+    return false;
+  }
   kill(leader_pid, SIGKILL);
   for (uint64_t i = seq + 1; i < end; ++i) {
     Segment &s = segment(i);
@@ -434,6 +441,7 @@ int difftest_ref_fork_prepare(Difftest *self) {
   s.pid.store(0, std::memory_order_relaxed);
   s.end_window.store(OPEN_END, std::memory_order_relaxed);
   s.fast_failed = false;
+  s.terminal_fail = false;
   s.command.store(Command::WAIT, std::memory_order_relaxed);
   s.reaped = false;
   s.status.store(Status::RUNNING, std::memory_order_relaxed);
@@ -533,14 +541,19 @@ void difftest_ref_fork_publish(Difftest *self) {
   last_cycle = self->dut->trap.cycleCnt;
   control->published_windows.store(++windows, std::memory_order_release);
 }
-void difftest_ref_fork_fast_error(bool include_current_window) {
+void difftest_ref_fork_fast_error(bool include_current_window, bool terminal) {
+  if (current_segment == OPEN_END)
+    return; // The FPGA can fail before the first commit.
   Segment &s = segment(current_segment);
+  if (terminal && (g_packet_pool->aborted() || s.end_window.load(std::memory_order_acquire) != OPEN_END))
+    return;
   // The current raw DUT window is already retained by the checker's reader.
   // A failure inside step includes it; a flush before step or at finish seals
   // only previously published windows. Never hash or copy the partial FAST state.
   if (include_current_window)
     ++windows;
   s.fast_failed = true;
+  s.terminal_fail = terminal;
   s.end_window.store(windows, std::memory_order_release);
   control->published_windows.store(windows, std::memory_order_release);
   fprintf(stderr, "RefFastError Pending=SLOW Segment=%lu StartWindow=%lu EndWindow=%lu\n",
