@@ -93,10 +93,6 @@ uint64_t now_ms() {
 Segment &segment(uint64_t seq) {
   return control->segments[seq % MAX_SEGMENTS];
 }
-bool hashes_match(const DifftestStateHash &a, const DifftestStateHash &b) {
-  return a.state_lo == b.state_lo && a.state_hi == b.state_hi && a.store_lo == b.store_lo && a.store_hi == b.store_hi &&
-         a.store_count == b.store_count;
-}
 void fail() {
   g_packet_pool->fail();
   control->complete.store(2, std::memory_order_release);
@@ -127,8 +123,7 @@ void complete_checker(Difftest *self, bool checks_ok) {
   checks_ok =
       checks_ok && child_window == s.end_window.load(std::memory_order_acquire) && self->proxy->state_hash(s.slow_hash);
   s.slow_stamp = self->fork_commit_stamp();
-  const bool match =
-      checks_ok && !s.fast_failed && hashes_match(s.fast_hash, s.slow_hash) && s.fast_stamp == s.slow_stamp;
+  const bool match = checks_ok && !s.fast_failed && s.fast_hash == s.slow_hash && s.fast_stamp == s.slow_stamp;
   s.status.store(!checks_ok ? Status::FAILED : (match ? Status::MATCH : Status::DIVERGED), std::memory_order_release);
   if (!checks_ok) {
     // Its starting snapshot is authoritative only after preceding segments pass.

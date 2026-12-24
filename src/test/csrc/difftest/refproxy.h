@@ -104,6 +104,11 @@ enum {
 struct DifftestStateHash {
   uint64_t state_lo, state_hi;
   uint64_t store_lo, store_hi, store_count;
+
+  bool operator==(const DifftestStateHash &other) const {
+    return state_lo == other.state_lo && state_hi == other.state_hi && store_lo == other.store_lo &&
+           store_hi == other.store_hi && store_count == other.store_count;
+  }
 };
 enum RefExecMode {
   REF_EXEC_FAST = 0,
