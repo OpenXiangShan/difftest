@@ -173,7 +173,8 @@ public:
 #endif
 #ifdef CONFIG_DIFFTEST_FORK_REF
 #define REF_FORK(f) \
-  f(ref_state_hash, difftest_state_hash, int, void*)
+  f(ref_state_hash, difftest_state_hash, int, void*) \
+  f(ref_trigger_checkpoint, difftest_trigger_checkpoint, void, const char*)
 #else
 #define REF_FORK(f)
 #endif
@@ -322,6 +323,7 @@ public:
   bool require_exec_mode_interfaces(bool with_fork);
 #endif
 #ifdef CONFIG_DIFFTEST_FORK_REF
+  using AbstractRefProxy::ref_trigger_checkpoint;
   inline bool state_hash(DifftestStateHash &hash) {
     return ref_state_hash && ref_state_hash(&hash) == 0;
   }
