@@ -45,8 +45,10 @@ template <typename T> bool DiffTrace<T>::read_next(T *trace) {
 }
 
 template <typename T> void DiffTrace<T>::next_file_name(char *file_name) {
+  // Multi-core EMU interleaves the per-core traces in a single directory.
+  static uint64_t shared_index = 0;
+  auto &trace_index = NUM_CORES > 1 ? shared_index : file_index;
   memset(file_name, 0, PATH_MAX);
-  static uint64_t trace_index = 0;
   char dirname[PATH_MAX];
   int ret = 0;
   if (strchr(trace_name, '/')) {

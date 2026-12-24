@@ -79,6 +79,7 @@ public:
 private:
   uint64_t buffer_size;
   uint64_t buffer_count = 0;
+  uint64_t file_index = 0;
   T *buffer = nullptr;
 
   bool trace_file_next();
