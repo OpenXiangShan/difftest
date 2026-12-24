@@ -71,6 +71,7 @@ struct Segment {
   bool reaped = false; // Written only by the supervisor.
 };
 struct Shared {
+  std::atomic_flag spawn_lock = ATOMIC_FLAG_INIT;
   std::atomic<uint64_t> generation{0}, head{0}, retired{0}, published_windows{0};
   std::atomic<bool> pause{false}, paused{false}, endpoint{false};
   std::atomic<bool> bounded_endpoint{false};
@@ -384,6 +385,11 @@ int difftest_ref_fork_start(uint64_t fork_interval_ms) {
     role = Role::LEADER;
     if (prctl(PR_SET_PDEATHSIG, SIGKILL) != 0 || getppid() != supervisor_pid)
       _exit(2);
+    if (checkpoint_history_enabled()) {
+      // The receiver owns group cancellation and reaps all descendants.
+      signal(SIGINT, SIG_IGN);
+      signal(SIGTERM, SIG_IGN);
+    }
     return 1;
   }
   printf("RefSupervisor PID=%d Leader=%d PoolSlots=%zu\n", int(supervisor_pid), int(leader_pid),
@@ -431,16 +437,23 @@ int difftest_ref_fork_prepare(Difftest *self) {
   s.command.store(Command::WAIT, std::memory_order_relaxed);
   s.reaped = false;
   s.status.store(Status::RUNNING, std::memory_order_relaxed);
-  current_segment = seq;
   // Linux fork semantics, with the supervisor as parent of both processes.
   // No CLONE_VM/CLONE_FILES: REF memory remains COW and the parser is single-threaded.
   fflush(nullptr);
+  // Abort takes the same lock so the leader can publish the checker PID
+  // before the supervisor kills it.
+  if (checkpoint_history_enabled() && control->spawn_lock.test_and_set()) {
+    g_packet_pool->retire_reader(reader);
+    return 2;
+  }
   const pid_t pid = syscall(SYS_clone, CLONE_PARENT | SIGCHLD, nullptr, nullptr, nullptr, 0);
   if (pid < 0) {
+    control->spawn_lock.clear();
     g_packet_pool->retire_reader(reader);
     fail();
     return 2;
   }
+  current_segment = seq;
   if (pid == 0) {
     role = Role::CHECKER;
     child_window = s.start_window;
@@ -456,6 +469,8 @@ int difftest_ref_fork_prepare(Difftest *self) {
   }
   s.pid.store(pid, std::memory_order_release);
   control->head.store(seq + 1, std::memory_order_release);
+  if (checkpoint_history_enabled())
+    control->spawn_lock.clear();
   last_fork_ms = now_ms();
   return 0;
 }
@@ -624,7 +639,7 @@ int difftest_ref_fork_idle() {
   retire_prefix();
   if (g_packet_pool->aborted()) {
     fail();
-    if (!leader_reaped)
+    if (!leader_reaped && (!checkpoint_history_enabled() || !control->spawn_lock.test_and_set()))
       kill(leader_pid, SIGKILL);
     for (uint64_t i = control->retired.load(); i < control->head.load(); ++i) {
       Segment &s = segment(i);
