@@ -59,6 +59,10 @@ void difftest_refdrive_trace_dump(int step) {
 #endif
   for (int i = 0; i < step && difftest_refdrive_trace_pending(); i++) {
     difftest_set_dut();
+#ifdef CONFIG_DIFFTEST_FAST_REF
+    for (int c = 0; c < NUM_CORES; c++)
+      difftest[c]->discard_fast_events();
+#endif
   }
 }
 
