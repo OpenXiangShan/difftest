@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <charconv>
+#include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -17,6 +18,7 @@
 #include <semaphore.h>
 #include <string>
 #include <sys/mman.h>
+#include <sys/prctl.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -189,6 +191,70 @@ bool wait_child(pid_t pid) {
   return TEMP_FAILURE_RETRY(waitpid(pid, &status, 0)) == pid && status == 0;
 }
 
+// Serialization patches PMEM. Only writer children may modify the
+// snapshot, and the parent publishes their images after validating replay.
+struct Writers {
+  struct Job {
+    pid_t pid;
+    std::string base;
+    uint64_t instr;
+  };
+  std::vector<Job> jobs;
+  size_t reaped = 0;
+
+  void reap() {
+    auto &job = jobs[reaped++];
+    if (job.pid > 0 && !wait_child(job.pid)) {
+      fprintf(stderr, "[CPT_ERROR] instr=%lu pid=%d\n", job.instr, job.pid);
+      job.pid = 0;
+    }
+  }
+
+  void save(RefProxy *proxy, uint64_t target, const CheckpointPosition &p) {
+    const auto base = directory + "/history-cycle" + std::to_string(p.cycle) + "-instr" + std::to_string(p.instr) +
+                      "-window" + std::to_string(p.window);
+    fprintf(stderr, "[HISTORY_TARGET] requested=%lu unit=%s cycle=%lu instr=%lu ref_instr=%lu window=%lu base=%s\n",
+            target, options.unit(), p.cycle, p.instr, proxy->ref_get_instr_count(), p.window, base.c_str());
+    if (jobs.size() - reaped == options.writers)
+      reap();
+    fflush(nullptr);
+    const pid_t parent = getpid();
+    const pid_t pid = fork();
+    if (pid == 0) {
+      if (prctl(PR_SET_PDEATHSIG, SIGKILL) || getppid() != parent)
+        _exit(1);
+      for (int sig: {SIGABRT, SIGSEGV, SIGBUS})
+        signal(sig, SIG_DFL);
+      signal(SIGINT, SIG_IGN);
+      signal(SIGTERM, SIG_IGN);
+      proxy->ref_trigger_checkpoint((base + ".partial").c_str());
+      _exit(0);
+    }
+    if (pid < 0)
+      perror("Checkpoint fork");
+    jobs.push_back({pid, base, p.instr});
+  }
+
+  bool finish(bool publish, unsigned &published) {
+    while (reaped < jobs.size())
+      reap();
+    for (const auto &job: jobs) {
+      const auto partial = job.base + ".partial_memory_.zstd";
+      if (publish && job.pid > 0) {
+        const auto final = job.base + ".zstd";
+        if (!rename(partial.c_str(), final.c_str())) {
+          ++published;
+          fprintf(stderr, "[CPT_PUBLISH] instr=%lu pid=%d path=%s\n", job.instr, job.pid, final.c_str());
+          continue;
+        }
+        perror("Publish checkpoint");
+      }
+      unlink(partial.c_str());
+    }
+    return publish && published == jobs.size();
+  }
+};
+
 void release(Boundary &base, bool replay = false) {
   if (!base.pid)
     return;
@@ -237,6 +303,73 @@ void select_targets() {
   }
   if (history->selected)
     trim(history->targets[0]);
+}
+
+bool replay(RefProxy *proxy, Writers &output) {
+  auto p = history->at(history->first).pos;
+  DiffState state(0);
+  RefDriveExecutor executor(proxy, &state);
+  DiffTrace<RefDriveTraceEntry> trace(trace_path.c_str(), true, PER_FILE, p.window / PER_FILE);
+  RefDriveTraceEntry entry;
+  for (uint64_t i = 0; i < p.window % PER_FILE; ++i)
+    if (!trace.try_read_next(&entry))
+      return false;
+
+  unsigned next = 0;
+  for (auto i = history->first + 1; i <= history->last && next < history->selected; ++i) {
+    const auto &end = history->at(i);
+    while (p.window < end.pos.window) {
+      if (!trace.try_read_next(&entry))
+        return false;
+      if (!p.window)
+        FirstInstrCommitChecker::init_ref(*proxy, entry.state.regs);
+      const auto status = executor.run(entry.state).status;
+      if (status != RefDriveExecutor::OK && status != RefDriveExecutor::CRITICAL_MATCH)
+        return false;
+      p = {p.window + 1, entry.state.trap.cycleCnt, entry.state.trap.instrCnt};
+      const auto actual = options.count(p);
+      bool selected = false;
+      while (next < history->selected && history->targets[next] <= actual) {
+        const auto target = history->targets[next++];
+        const auto rounding = actual - target;
+        fprintf(stderr, "[HISTORY_PRECISION] requested=%lu actual=%lu rounding=%lu unit=%s window=%lu\n", target,
+                actual, rounding, options.unit(), p.window);
+        if (selected) {
+          fprintf(stderr, "[HISTORY_TARGET_ALIAS] requested=%lu window=%lu\n", target, p.window);
+          continue;
+        }
+        selected = true;
+        if (!executor.flush())
+          return false;
+        proxy->sync();
+        if (proxy->state.csr.privilegeMode == 3)
+          fprintf(stderr, "[HISTORY_SKIP_M] requested=%lu window=%lu\n", target, p.window);
+        else
+          output.save(proxy, target, p);
+      }
+      if (next == history->selected && !end.hash)
+        return true;
+    }
+    // A failed SLOW may have executed the failing window. Only a complete
+    // segment supplies an independent state and store hash.
+    DifftestStateHash actual;
+    if (end.hash && (!executor.flush() || !proxy->state_hash(actual) || !(actual == *end.hash))) {
+      fprintf(stderr, "[HISTORY_ERROR] replay differs at window=%lu\n", p.window);
+      return false;
+    }
+  }
+  return next == history->selected;
+}
+
+bool export_images(RefProxy *proxy) {
+  Writers output;
+  bool valid = false;
+  try {
+    valid = replay(proxy, output);
+  } catch (const std::runtime_error &error) {
+    fprintf(stderr, "[HISTORY_ERROR] %s\n", error.what());
+  }
+  return output.finish(valid, history->published);
 }
 } // namespace
 
@@ -307,13 +440,16 @@ bool checkpoint_history_accept(uint64_t seq, CheckpointPosition end, pid_t pid, 
 
 [[noreturn]] void checkpoint_history_wait(uint64_t seq, RefProxy *proxy) {
   auto &base = history->at(seq + 1);
-  (void)proxy;
   g_packet_pool->cleanup();
   g_packet_pool = nullptr;
   closefrom(3);
   if (TEMP_FAILURE_RETRY(sem_wait(&base.wake)))
     _exit(1);
-  _exit(0);
+  if (!base.replay)
+    _exit(0);
+  const bool ok = export_images(proxy);
+  fflush(nullptr);
+  _exit(ok ? 0 : 1);
 }
 
 bool checkpoint_history_finish(bool export_requested) {
@@ -337,7 +473,14 @@ bool checkpoint_history_finish(bool export_requested) {
   auto &base = history->at(history->first);
   for (auto i = history->first + 1; i <= history->last; ++i)
     release(history->at(i));
-  release(base);
+  if (history->selected) {
+    fprintf(stderr, "[HISTORY_REPLAY] pid=%d base_window=%lu end_window=%lu selected=%u\n",
+            base.pid ? base.pid : getpid(), base.pos.window, end, history->selected);
+    fflush(nullptr);
+    if (!history->first && (!difftest[0]->set_ref_mode(REF_EXEC_SLOW) || !export_images(difftest[0]->proxy)))
+      failed = true;
+  }
+  release(base, history->selected);
   if (private_trace) {
     const auto last = difftest_refdrive_trace_windows() / PER_FILE;
     for (auto i = base.pos.window / PER_FILE; i <= last; ++i)
