@@ -10,6 +10,10 @@ SOURCES := src/test/csrc/difftest/difftest.cpp \
            src/test/csrc/difftest/diffstate.cpp \
            src/test/csrc/difftest/difftrace.cpp \
            src/test/csrc/difftest/checkers/instructions.cpp \
+           src/test/csrc/difftest/checkers/store.cpp \
+           src/test/csrc/difftest/checkers/globalmem.cpp \
+           src/test/csrc/difftest/goldenmem.cpp \
+           config/config.cpp \
            src/test/csrc/difftest/checkers/traps.cpp \
            src/test/csrc/difftest/checkers/sync_states.cpp \
            src/test/csrc/common/stopwatch.cpp \

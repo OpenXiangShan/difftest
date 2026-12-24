@@ -8,7 +8,7 @@
 extern "C" {
 #endif
 
-#define RTL_DIFFTEST_ABI_VERSION 2u
+#define RTL_DIFFTEST_ABI_VERSION 3u
 #define RTL_DIFFTEST_REF_PROFILE 0x52564743u
 
 #if defined(__GNUC__)
@@ -70,6 +70,12 @@ typedef struct {
 } rtl_difftest_state;
 
 typedef struct {
+  uint64_t addr; /* Physical address aligned to 8 bytes. */
+  uint64_t data; /* Little-endian bytes in their addressed lanes. */
+  uint8_t mask;  /* Zero marks an unused slot. */
+} rtl_difftest_store;
+
+typedef struct {
   uint32_t struct_size;
   uint32_t kind;
   uint64_t sequence;
@@ -84,6 +90,7 @@ typedef struct {
    * describe the first member, write metadata describes the last. */
   uint32_t n_fused;
   uint32_t fused_instruction;
+  rtl_difftest_store stores[2]; /* In access order, before merging. */
 } rtl_difftest_event;
 
 typedef struct {
@@ -92,6 +99,8 @@ typedef struct {
   uint64_t interrupts;
   uint64_t mmio_skips;
   uint64_t counter_skips;
+  uint64_t stores; /* Retired stores, counting a split access once. */
+  uint64_t sbuffer_writes;
 } rtl_difftest_stats;
 
 RTL_DIFFTEST_API uint32_t rtl_difftest_get_abi_version(void);
@@ -106,6 +115,9 @@ RTL_DIFFTEST_API int rtl_difftest_initialize(rtl_difftest_handle *handle, const 
 /* post_state.pc is the next PC after this single transition. */
 RTL_DIFFTEST_API int rtl_difftest_step(rtl_difftest_handle *handle, const rtl_difftest_event *event,
                                        const rtl_difftest_state *post_state);
+/* Completed 64-byte line write. Does not advance the reference. */
+RTL_DIFFTEST_API int rtl_difftest_sbuffer(rtl_difftest_handle *handle, uint64_t address, const uint8_t *data,
+                                          uint64_t mask);
 RTL_DIFFTEST_API int rtl_difftest_finish(rtl_difftest_handle *handle, rtl_difftest_stats *stats);
 RTL_DIFFTEST_API const char *rtl_difftest_last_error(rtl_difftest_handle *handle);
 RTL_DIFFTEST_API void rtl_difftest_destroy(rtl_difftest_handle *handle);

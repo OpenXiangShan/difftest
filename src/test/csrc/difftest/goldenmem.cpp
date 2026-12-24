@@ -29,10 +29,25 @@ void *guest_to_host(uint64_t addr) {
   return &pmem[addr];
 }
 
-void init_goldenmem() {
-  pmem_size = simMemory->get_size();
+static void allocate_goldenmem(uint64_t size) {
+  pmem_size = size;
   pmem = (uint8_t *)mmap(NULL, pmem_size, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE | MAP_NORESERVE, -1, 0);
   pmem_flag = (uint8_t *)mmap(NULL, pmem_size, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE | MAP_NORESERVE, -1, 0);
+}
+
+#ifdef CONFIG_DIFFTEST_EMBEDDED
+// Embedded hosts import memory in chunks and do not instantiate simMemory.
+bool init_goldenmem(uint64_t size) {
+  allocate_goldenmem(size);
+  if (pmem == MAP_FAILED || pmem_flag == MAP_FAILED) {
+    goldenmem_finish();
+    return false;
+  }
+  return true;
+}
+#else
+void init_goldenmem() {
+  allocate_goldenmem(simMemory->get_size());
   if (pmem == (uint8_t *)MAP_FAILED) {
     Info("ERROR allocating physical memory. \n");
   }
@@ -40,10 +55,13 @@ void init_goldenmem() {
                              true);
   ref_golden_mem = pmem;
 }
+#endif
 
 void goldenmem_finish() {
-  munmap(pmem, pmem_size);
-  munmap(pmem_flag, pmem_size);
+  if (pmem != MAP_FAILED)
+    munmap(pmem, pmem_size);
+  if (pmem_flag != MAP_FAILED)
+    munmap(pmem_flag, pmem_size);
   pmem = NULL;
   pmem_flag = NULL;
 }
@@ -65,7 +83,11 @@ void read_goldenmem(uint64_t addr, void *data, uint64_t len, void *flag) {
 }
 
 bool in_pmem(uint64_t addr) {
+#ifdef CONFIG_DIFFTEST_EMBEDDED
+  return addr >= PMEM_BASE && addr - PMEM_BASE < pmem_size;
+#else
   return (PMEM_BASE <= addr) && (addr <= PMEM_BASE + simMemory->get_size() - 1);
+#endif
 }
 
 static inline word_t pmem_read(uint64_t addr, int len) {

@@ -242,6 +242,10 @@ int StoreChecker::check() {
       Info("  DUT origin: addr 0x%016lx, high:0x%016lx, low 0x%016lx, mask:0x%04x\n", probe.origin_addr,
            probe.origin_highdata, probe.origin_lowdata, probe.origin_mask);
 
+#ifdef CONFIG_DIFFTEST_EMBEDDED
+      // Keep both sides of the first failure for rtl_difftest_last_error().
+      mismatch = {probe, addr, data, mask};
+#endif
       state->store_event_queue.pop();
       return STATE_ERROR;
     }

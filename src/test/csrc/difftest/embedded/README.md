@@ -2,7 +2,7 @@
 
 gem5 decodes and executes instructions and supplies architectural transitions.
 The library converts each transition into existing DiffTest probes.
-`Difftest` runs the instruction, trap, LR/SC and external interrupt checkers.
+`Difftest` runs the instruction, store, trap, LR/SC and external interrupt checkers.
 `RefProxy` drives NEMU and compares the resulting scalar state.
 
 ## Build
@@ -24,8 +24,8 @@ state from [the scalar profile](profile.json). No RTL simulator is required.
 Include [rtl_difftest.h](rtl_difftest.h). All functions use the
 `rtl_difftest_` prefix. Zero-initialize the configuration and each event.
 
-1. Check `get_abi_version()` against `RTL_DIFFTEST_ABI_VERSION` (v2).
-   Rebuild both the host and library when upgrading from v1.
+1. Check `get_abi_version()` against `RTL_DIFFTEST_ABI_VERSION` (v3).
+   Rebuild both the host and library because the event and statistics grew.
    `build_info()` describes the compiled profile.
 2. Set `abi_version`, `struct_size = sizeof(config)`, `reference_so` to the
    REF path below, `ram_base = 0x80000000` and a nonzero byte count in
@@ -59,13 +59,35 @@ Only an address calculation followed by an integer MMIO load may use
 `RTL_DIFFTEST_SKIP_MMIO`. The REF executes the first instruction and
 synchronizes the load result. Keep atomics and counter reads separate.
 
+### Store commits and Sbuffer writes
+
+For each ordinary scalar RAM store, capture the bytes before store-buffer
+merging and supply them to `step` at retirement. Fill `stores[2]` in access
+order starting at slot zero. Each slot describes an 8-byte aligned physical
+word. Mask bit `i` selects the byte at `addr + i` in bits `8*i + 7:8*i` of
+`data`. Use each fragment's own translation when crossing a page. Leave unused
+slots zero. MMIO, SC, AMO, fused commits, traps and skips carry no fragments.
+
+`StoreRecorder` and `StoreChecker` compare the fragments with NEMU during the
+same step. The REF queue must then be empty, even on the last instruction.
+A later overwrite cannot hide a mismatch. A split store adds one to
+`stats.stores`.
+
+Between `initialize` and `finish`, call `sbuffer` once per successful line
+write completion. Supply a 64-byte aligned physical address, 64 bytes of
+data and a nonzero byte mask. `SbufferChecker` updates a private Golden Memory
+image seeded by `load_memory`. This increments `stats.sbuffer_writes` without
+advancing NEMU or the event sequence. Merging and outstanding requests can
+make the two counts differ.
+The checker does not independently verify merging or cache refills.
+
 ## Scope
 
 One active handle per process, one core and one commit slot. Serialize all
 calls. The host owns signals, scheduling, instruction selection and device
 classification. The scalar profile compares GPRs, FPRs, CSRs, FCSR and PC.
-Vector and hypervisor state, checkpoint restore and separate
-memory, cache and TLB checks are outside this interface.
+Vector and hypervisor state, checkpoint restore, load-data checks, cache
+refill checks and TLB checks are outside this interface.
 
 - Mark every SC with `RTL_DIFFTEST_SC_VALID` and set
   `RTL_DIFFTEST_SC_SUCCESS` only on success.
@@ -144,5 +166,6 @@ export RTL_DIFFTEST_REF="$ref_dir/build/riscv64-nemu-interpreter-so"
 The profile marker identifies scalar RTL synchronization semantics. The GCB
 marker advertises Sv48 and Smstateen to callers. The runtime checks the RAM
 mapping through `get_pmem` at creation and polls `difftest_status` after each
-step. The `difftest_close` hook releases RAM before unloading. Rebuild older
-references that lack any of these symbols.
+step. Store checking requires both `difftest_store_commit` and
+`store_queue_empty`. The `difftest_close` hook releases RAM before unloading.
+Rebuild older references that lack any of these symbols.

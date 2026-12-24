@@ -41,7 +41,9 @@ void GoldenMemoryInit::clear_valid(DifftestTrapEvent &probe) {
 }
 
 int GoldenMemoryInit::check(const DifftestTrapEvent &probe) {
+#ifdef DEBUG_REFILL
   dumpGoldenMem("Init", state->track_instr, probe.cycleCnt);
+#endif
   return STATE_OK;
 }
 
@@ -56,9 +58,11 @@ void SbufferChecker::clear_valid(DifftestSbufferEvent &probe) {
 
 int SbufferChecker::check(const DifftestSbufferEvent &probe) {
   update_goldenmem(probe.addr, (void *)probe.data, probe.mask, 64);
+#ifdef DEBUG_REFILL
   if (probe.addr == state->track_instr) {
     dumpGoldenMem("Store", state->track_instr, state->cycle_count);
   }
+#endif
   return STATE_OK;
 }
 

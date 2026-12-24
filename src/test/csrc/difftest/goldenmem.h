@@ -31,7 +31,11 @@ typedef uint64_t word_t;
 extern uint8_t *pmem;
 extern uint8_t *pmem_flag;
 
+#ifdef CONFIG_DIFFTEST_EMBEDDED
+bool init_goldenmem(uint64_t size);
+#else
 void init_goldenmem();
+#endif
 void goldenmem_finish();
 
 extern "C" void update_goldenmem(uint64_t addr, void *data, uint64_t mask, int len, uint8_t flag = 0);

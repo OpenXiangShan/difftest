@@ -529,6 +529,14 @@ class StoreChecker : public SimpleChecker {
 public:
   StoreChecker(DiffState *state, RefProxy *proxy) : SimpleChecker(state, proxy) {}
 
+#ifdef CONFIG_DIFFTEST_EMBEDDED
+  struct Mismatch {
+    DiffState::StoreCommit dut;
+    uint64_t ref_addr, ref_data;
+    uint8_t ref_mask;
+  } mismatch{};
+#endif
+
 private:
   int check() override;
 };

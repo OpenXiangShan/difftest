@@ -178,6 +178,20 @@ public:
     state->has_commit = true;
   }
 
+#if defined(CONFIG_DIFFTEST_EMBEDDED) && defined(CONFIG_DIFFTEST_SBUFFEREVENT)
+  // A cache response can arrive independently of architectural retirement.
+  int step_sbuffer() {
+    SbufferChecker checker([this]() -> DifftestSbufferEvent & { return dut->sbuffer[0]; }, state, proxy);
+    return checker.step();
+  }
+#endif
+
+#if defined(CONFIG_DIFFTEST_EMBEDDED) && defined(CONFIG_DIFFTEST_STOREEVENT)
+  const StoreChecker::Mismatch &get_store_mismatch() const {
+    return store_checker->mismatch;
+  }
+#endif
+
 protected:
   DiffState *state = NULL;
   DiffTrace<DiffTestState> *difftrace = nullptr;

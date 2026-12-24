@@ -1,4 +1,5 @@
 #include "difftest.h"
+#include "goldenmem.h"
 #include "rtl_difftest.h"
 #include <algorithm>
 #include <cstdarg>
@@ -29,10 +30,13 @@ const char *spike_dasm(uint64_t) {
 static_assert(sizeof(ref_state_t) == 672, "scalar NEMU layout changed");
 static_assert(sizeof(DifftestCSRState) == sizeof(rtl_difftest_csr), "CSR profile changed");
 static_assert(CONFIG_DIFF_COMMIT_WIDTH == 1 && NUM_CORES == 1, "embedded profile must be single lane/core");
+static_assert(CONFIG_DIFF_SBUFFER_WIDTH == 1 && sizeof(DifftestSbufferEvent::data) == 64, "expected one 64-byte line");
+static_assert(CONFIG_DIFF_STORE_WIDTH == 2, "a scalar store can span two physical words");
 
 struct rtl_difftest_handle {
   std::string reference;
   std::unique_ptr<Difftest> checker;
+  bool (*store_queue_empty)() = nullptr;
   DiffTestState dut{};
   rtl_difftest_stats stats{};
   uint64_t ram_base = 0, ram_size = 0, loaded_end = 0;
@@ -112,6 +116,17 @@ int mismatch(rtl_difftest_handle *h, const std::string &field, uint64_t dut, uin
   out << "sequence=" << std::dec << h->recent.back().sequence << " " << field << " DUT=0x" << std::hex << dut
       << " REF=0x" << ref;
   return error(h, RTL_DIFFTEST_MISMATCH, context(h, out.str()), true);
+}
+
+int describe_store_mismatch(rtl_difftest_handle *h, const StoreChecker::Mismatch &store) {
+  if (store.dut.addr != store.ref_addr)
+    return mismatch(h, "Store.addr", store.dut.addr, store.ref_addr);
+  if (store.dut.mask != store.ref_mask)
+    return mismatch(h, "Store.mask", store.dut.mask, store.ref_mask);
+  if (store.dut.data != store.ref_data)
+    return mismatch(h, "Store.data", store.dut.data, store.ref_data);
+  // NEMU leaves the input values unchanged when the REF queue is empty.
+  return mismatch(h, "Store.present", 1, 0);
 }
 
 // This is diagnostic formatting after the shared checker has returned a failure.
@@ -226,6 +241,22 @@ int validate_event(rtl_difftest_handle *h, const rtl_difftest_event &event, cons
   if (event.n_fused > 1 || bool(event.n_fused) != bool(event.fused_instruction) ||
       (event.n_fused && (event.kind != RTL_DIFFTEST_COMMIT || !event.instruction)))
     return error(h, RTL_DIFFTEST_INVALID, "fusion requires a commit with exactly one additional instruction");
+  if (event.stores[1].mask && !event.stores[0].mask)
+    return error(h, RTL_DIFFTEST_INVALID, "store fragments must start at slot zero");
+  if (event.stores[0].mask) {
+    if (event.kind != RTL_DIFFTEST_COMMIT || event.flags || event.n_fused || (event.instruction & 0x7f) == 0x2f ||
+        event.write_kind != RTL_DIFFTEST_WRITE_NONE || event.destination)
+      return error(h, RTL_DIFFTEST_INVALID, "store fragments require an ordinary scalar RAM store");
+    for (const auto &store: event.stores) {
+      if (!store.mask)
+        continue;
+      if (store.addr % 8 || store.addr < h->ram_base || store.addr - h->ram_base >= h->ram_size)
+        return error(h, RTL_DIFFTEST_INVALID, "store address must be an aligned RAM word");
+      const auto remaining = h->ram_size - (store.addr - h->ram_base);
+      if (remaining < 8 && (store.mask >> remaining))
+        return error(h, RTL_DIFFTEST_INVALID, "store mask extends outside configured RAM");
+    }
+  }
   if (event.kind != RTL_DIFFTEST_COMMIT)
     return validate_trap(h, event, post.csr);
 
@@ -264,7 +295,7 @@ extern "C" uint32_t rtl_difftest_get_abi_version() {
 }
 
 extern "C" const char *rtl_difftest_build_info() {
-  return "RTL DiffTest embedded ABI=2 profile=RV64GC+Zba/Zbb/Zbs-U-single-core-single-slot state=672; shared "
+  return "RTL DiffTest embedded ABI=3 profile=RV64GC+Zba/Zbb/Zbs-U-single-core-single-slot state=672; shared "
          "Difftest/RefProxy/checkers";
 }
 
@@ -300,6 +331,10 @@ extern "C" int rtl_difftest_create(const rtl_difftest_config *cfg, rtl_difftest_
     if (!get_pmem)
       return fail(RTL_DIFFTEST_INVALID, "reference missing required symbol get_pmem");
     auto h = std::make_unique<rtl_difftest_handle>();
+    // Some references export a no-op difftest_store_commit when their store queue is disabled.
+    h->store_queue_empty = reinterpret_cast<bool (*)()>(dlsym(so.get(), "store_queue_empty"));
+    if (!h->store_queue_empty)
+      return fail(RTL_DIFFTEST_INVALID, "reference missing required symbol store_queue_empty");
     h->reference = cfg->reference_so;
     h->ram_base = cfg->ram_base;
     h->ram_size = cfg->ram_size;
@@ -313,6 +348,10 @@ extern "C" int rtl_difftest_create(const rtl_difftest_config *cfg, rtl_difftest_
       return fail(RTL_DIFFTEST_ERROR, "reference RAM allocation failed");
     }
     h->checker->init_checkers();
+    if (!init_goldenmem(h->ram_size)) {
+      difftest_ref_so = nullptr;
+      return fail(RTL_DIFFTEST_ERROR, "Golden Memory allocation failed");
+    }
     active = h.release();
     *output = active;
     if (message && capacity)
@@ -343,6 +382,16 @@ extern "C" int rtl_difftest_load_memory(rtl_difftest_handle *h, uint64_t address
         proxy->mem_init(address, const_cast<void *>(data), size, DUT_TO_REF);
       else
         proxy->ref_memcpy(address, const_cast<void *>(data), size, DUT_TO_REF);
+      // Keep untouched zero pages sparse for large checkpoint images.
+      static const uint8_t zeros[4096] = {};
+      const auto *src = static_cast<const uint8_t *>(data);
+      auto *dst = pmem + (address - h->ram_base);
+      for (size_t offset = 0; offset < size;) {
+        const auto bytes = std::min(sizeof(zeros), size - offset);
+        if (address + offset < h->loaded_end || memcmp(src + offset, zeros, bytes))
+          memcpy(dst + offset, src + offset, bytes);
+        offset += bytes;
+      }
       h->loaded_end = std::max(h->loaded_end, address + size);
     }
     return RTL_DIFFTEST_OK;
@@ -420,6 +469,17 @@ extern "C" int rtl_difftest_step(rtl_difftest_handle *h, const rtl_difftest_even
       commit.rfwen = event->write_kind == RTL_DIFFTEST_WRITE_INT;
       commit.fpwen = event->write_kind == RTL_DIFFTEST_WRITE_FP;
       commit.wdest = event->destination;
+      commit.isStore = event->stores[0].mask != 0;
+      // Keep the two translations separate for a store crossing a page boundary.
+      for (unsigned i = 0; i < CONFIG_DIFF_STORE_WIDTH && event->stores[i].mask; ++i) {
+        const auto &store = event->stores[i];
+        auto &probe = h->dut.store[i];
+        probe.valid = 1;
+        probe.pc = event->pc;
+        probe.addr = store.addr;
+        probe.data = store.data;
+        probe.mask = store.mask;
+      }
       h->dut.lrsc.valid = bool(event->flags & RTL_DIFFTEST_SC_VALID);
       h->dut.lrsc.success = bool(event->flags & RTL_DIFFTEST_SC_SUCCESS);
     } else {
@@ -433,11 +493,17 @@ extern "C" int rtl_difftest_step(rtl_difftest_handle *h, const rtl_difftest_even
         arch.interrupt = event->cause;
     }
     const int result = h->checker->step();
+    if (result == DiffTestChecker::STATE_ERROR && h->checker->get_store_mismatch().dut.valid)
+      return describe_store_mismatch(h, h->checker->get_store_mismatch());
     if (result == DiffTestChecker::STATE_DIFF)
       return describe_mismatch(h);
     if (result != DiffTestChecker::STATE_OK)
       return error(h, RTL_DIFFTEST_ERROR,
                    context(h, "shared checker returned runtime status " + std::to_string(result)), true);
+    // StoreChecker drains DUT probes. A remaining REF word means a missing
+    // DUT store or fragment, even if this is the final checked instruction.
+    if (!h->store_queue_empty())
+      return mismatch(h, "Store.present", 0, 1);
     if (post->pc != h->checker->proxy->state.pc)
       return mismatch(h, "next_pc", post->pc, h->checker->proxy->state.pc);
     if (h->checker->proxy->get_status() != 0)
@@ -452,11 +518,39 @@ extern "C" int rtl_difftest_step(rtl_difftest_handle *h, const rtl_difftest_even
       ++h->stats.mmio_skips;
     if (skip == RTL_DIFFTEST_SKIP_COUNTER)
       ++h->stats.counter_skips;
+    if (event->stores[0].mask)
+      ++h->stats.stores;
     return RTL_DIFFTEST_OK;
   } catch (const std::exception &e) {
     return error(h, RTL_DIFFTEST_ERROR, e.what(), true);
   } catch (...) {
     return error(h, RTL_DIFFTEST_ERROR, "shared checker execution failed", true);
+  }
+}
+
+extern "C" int rtl_difftest_sbuffer(rtl_difftest_handle *h, uint64_t address, const uint8_t *data, uint64_t mask) {
+  if (!h || h != active)
+    return RTL_DIFFTEST_INVALID;
+  if (!h->initialized || h->finished || h->failed)
+    return error(h, RTL_DIFFTEST_INVALID, "Sbuffer writes require an initialized, active checker");
+  auto &probe = h->dut.sbuffer[0];
+  constexpr size_t bytes = sizeof(probe.data);
+  if (!data || !mask || address % bytes || address < h->ram_base || bytes > h->ram_size ||
+      address - h->ram_base > h->ram_size - bytes)
+    return error(h, RTL_DIFFTEST_INVALID, "Sbuffer write requires a masked, aligned RAM line");
+  try {
+    probe.valid = 1;
+    probe.addr = address;
+    memcpy(probe.data, data, bytes);
+    probe.mask = mask;
+    if (h->checker->step_sbuffer() != DiffTestChecker::STATE_OK)
+      return error(h, RTL_DIFFTEST_ERROR, "Sbuffer checker failed", true);
+    ++h->stats.sbuffer_writes;
+    return RTL_DIFFTEST_OK;
+  } catch (const std::exception &e) {
+    return error(h, RTL_DIFFTEST_ERROR, e.what(), true);
+  } catch (...) {
+    return error(h, RTL_DIFFTEST_ERROR, "Sbuffer update failed", true);
   }
 }
 
@@ -480,6 +574,7 @@ extern "C" void rtl_difftest_destroy(rtl_difftest_handle *h) {
   if (h && h == active) {
     active = nullptr;
     delete h;
+    goldenmem_finish();
     difftest_ref_so = nullptr;
   }
 }
