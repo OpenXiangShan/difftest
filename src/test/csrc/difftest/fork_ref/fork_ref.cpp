@@ -17,8 +17,10 @@
 #include "difftest.h"
 
 #ifdef CONFIG_DIFFTEST_FORK_REF
+#include "checkpoint_history.h"
 #include "mpool.h"
 #include "perf.h"
+#include "reftrace/refdrive_trace.h"
 #include <atomic>
 #include <cerrno>
 #include <chrono>
@@ -124,7 +126,10 @@ void complete_checker(Difftest *self, bool checks_ok) {
       checks_ok && child_window == s.end_window.load(std::memory_order_acquire) && self->proxy->state_hash(s.slow_hash);
   s.slow_stamp = self->fork_commit_stamp();
   const bool match = checks_ok && !s.fast_failed && s.fast_hash == s.slow_hash && s.fast_stamp == s.slow_stamp;
-  s.status.store(!checks_ok ? Status::FAILED : (match ? Status::MATCH : Status::DIVERGED), std::memory_order_release);
+  // A retained checker publishes MATCH only after giving up the reader.
+  const bool retain = match && checkpoint_history_enabled();
+  if (!retain)
+    s.status.store(!checks_ok ? Status::FAILED : (match ? Status::MATCH : Status::DIVERGED), std::memory_order_release);
   if (!checks_ok) {
     // Its starting snapshot is authoritative only after preceding segments pass.
     g_packet_pool->finish_reader();
@@ -142,7 +147,8 @@ void complete_checker(Difftest *self, bool checks_ok) {
         final_checker = true;
         break;
       }
-      if (published > end)
+      // Pause can stop leader publication at a segment boundary; unblock retained checkers.
+      if (published > end || (retain && control->pause.load(std::memory_order_acquire)))
         break;
       usleep(50);
     }
@@ -158,6 +164,10 @@ void complete_checker(Difftest *self, bool checks_ok) {
 #endif
     }
     g_packet_pool->finish_reader();
+    if (retain) {
+      s.status.store(Status::MATCH, std::memory_order_release);
+      checkpoint_history_wait(current_segment, self->proxy);
+    }
     _exit(0);
   }
   // A locally valid slow endpoint remains alive and pins its boundary packet.
@@ -231,7 +241,7 @@ void retire_prefix() {
   uint64_t retired = control->retired.load(std::memory_order_relaxed);
   while (retired < trusted_segment) {
     Segment &s = segment(retired);
-    if (!s.reaped && s.status.load(std::memory_order_acquire) != Status::PROMOTED)
+    if (!s.reaped && s.status.load(std::memory_order_acquire) != Status::PROMOTED && s.pid.load())
       break;
     ++retired;
   }
@@ -239,10 +249,17 @@ void retire_prefix() {
 }
 void accept(uint64_t seq) {
   Segment &s = segment(seq);
-  // Only the accepted prefix supplies the supervisor's final performance counts.
-  auto *trap = difftest[0]->get_trap_event();
-  trap->instrCnt = s.slow_instr;
-  trap->cycleCnt = s.slow_cycle;
+  if (checkpoint_history_enabled()) {
+    // The recorder owns dut during capture. Publish counters after it joins.
+    last_instr = s.slow_instr;
+    last_cycle = s.slow_cycle;
+    if (s.checked_windows)
+      drain_start_ms = 0;
+  } else {
+    auto *trap = difftest[0]->get_trap_event();
+    trap->instrCnt = s.slow_instr;
+    trap->cycleCnt = s.slow_cycle;
+  }
   trusted_windows = s.end_window.load(std::memory_order_acquire);
   ++trusted_segment;
   ++accepted_segments;
@@ -316,7 +333,7 @@ bool all_reaped() {
   bool done = leader_reaped;
   for (uint64_t i = control->retired.load(); i < control->head.load(); ++i) {
     const Segment &s = segment(i);
-    done &= s.reaped || s.status.load(std::memory_order_acquire) == Status::PROMOTED;
+    done &= s.reaped || s.status.load(std::memory_order_acquire) == Status::PROMOTED || !s.pid.load();
   }
   return done;
 }
@@ -337,6 +354,10 @@ int difftest_ref_fork_start(uint64_t fork_interval_ms) {
     return -1;
   if (NUM_CORES != 1) {
     fprintf(stderr, "REF fork requires one core\n");
+    return -1;
+  }
+  if (checkpoint_history_enabled() && !difftest[0]->proxy->ref_trigger_checkpoint) {
+    fprintf(stderr, "[HISTORY_ERROR] REF lacks difftest_trigger_checkpoint\n");
     return -1;
   }
   if (!difftest[0]->proxy->require_exec_mode_interfaces(true))
@@ -402,6 +423,7 @@ int difftest_ref_fork_prepare(Difftest *self) {
   Segment &s = segment(seq);
   s.generation = generation;
   s.start_window = windows;
+  s.checked_windows = 0;
   s.reader = reader;
   s.pid.store(0, std::memory_order_relaxed);
   s.end_window.store(OPEN_END, std::memory_order_relaxed);
@@ -453,8 +475,6 @@ int difftest_ref_fork_check(Difftest *self) {
     return self->step();
   }
   const int ret = self->fork_check_step();
-  last_instr = self->dut->trap.instrCnt;
-  last_cycle = self->dut->trap.cycleCnt;
   const bool terminal = ret == DiffTestChecker::STATE_TRAP && self->get_trap_code() == STATE_GOODTRAP;
   if (ret != DiffTestChecker::STATE_OK && !terminal) {
     // A failed speculative snapshot may still be discarded by predecessor recovery.
@@ -469,7 +489,7 @@ int difftest_ref_fork_check(Difftest *self) {
             (unsigned long)generation, (unsigned long)current_segment, (unsigned long)child_window, int(getpid()), ret);
     self->display();
 #ifdef CONFIG_DIFFTEST_PERFCNT
-    difftest_perfcnt_finish(last_cycle, last_instr, "SLOW", true);
+    difftest_perfcnt_finish(self->dut->trap.cycleCnt, self->dut->trap.instrCnt, "SLOW", true);
 #else
     self->display_stats();
 #endif
@@ -478,6 +498,8 @@ int difftest_ref_fork_check(Difftest *self) {
     complete_checker(self, false);
   }
   ++child_window;
+  last_instr = self->dut->trap.instrCnt;
+  last_cycle = self->dut->trap.cycleCnt;
   // CriticalError is a legitimate terminal window when the checker agrees.
   // Wait for FAST to close it rather than rejecting STATE_TRAP as an error.
   while (terminal && s.end_window.load(std::memory_order_acquire) == OPEN_END) {
@@ -547,18 +569,38 @@ int difftest_ref_fork_idle() {
     while (trusted_segment < end) {
       Segment &s = segment(trusted_segment);
       const auto status = s.status.load(std::memory_order_acquire);
+      if (status != Status::MATCH && status != Status::DIVERGED && status != Status::FAILED)
+        break;
+      const auto checked = s.start_window + s.checked_windows;
+      // Aborting the pool also stops the trace reader. Let it catch up to
+      // the checked prefix before a mismatch or budget stop ends reception.
+      if (checkpoint_history_enabled() && difftest_refdrive_trace_windows() < checked &&
+          difftest_refdrive_trace_pending())
+        break;
       if (status == Status::FAILED) {
+        if (checkpoint_history_enabled() && s.start_window == trusted_windows && s.checked_windows)
+          checkpoint_history_accept(trusted_segment, {checked, s.slow_cycle, s.slow_instr}, 0, nullptr);
         fprintf(stderr, "REF trusted checkpoint failed Generation=%lu Segment=%lu Window=%lu\n",
                 (unsigned long)s.generation, (unsigned long)trusted_segment, (unsigned long)trusted_windows);
         fail();
         break;
       }
-      if (status != Status::MATCH && status != Status::DIVERGED)
-        break;
       const uint64_t stop = s.end_window.load(std::memory_order_acquire);
       if (s.start_window != trusted_windows || stop == OPEN_END || s.checked_windows != stop - s.start_window) {
         fail();
         break;
+      }
+      if (checkpoint_history_enabled()) {
+        pid_t pid = 0;
+        if (status == Status::MATCH) {
+          // The history now owns waitpid. A zero PID releases the segment slot.
+          pid = s.pid.exchange(0);
+          g_packet_pool->retire_reader(s.reader);
+        }
+        if (!checkpoint_history_accept(trusted_segment, {stop, s.slow_cycle, s.slow_instr}, pid, &s.slow_hash)) {
+          fail();
+          break;
+        }
       }
       if (status == Status::DIVERGED) {
         if (!recover(trusted_segment))
@@ -607,6 +649,9 @@ int difftest_ref_fork_idle() {
   }
   return 0;
 }
+uint64_t difftest_ref_fork_checked_cycle() {
+  return last_cycle;
+}
 bool difftest_ref_fork_bounded_endpoint() {
   return bounded_endpoint;
 }
@@ -632,6 +677,13 @@ int difftest_ref_fork_finish(bool bounded) {
   while (!(result = difftest_ref_fork_idle()))
     usleep(1000);
   bounded_endpoint = control->bounded_endpoint.load(std::memory_order_acquire);
+  if (checkpoint_history_enabled()) {
+    auto *trap = difftest[0]->get_trap_event();
+    trap->instrCnt = last_instr;
+    trap->cycleCnt = last_cycle;
+    if (!checkpoint_history_finish(result != 1 || bounded_endpoint))
+      result = 2;
+  }
   munmap(control, sizeof(Shared));
   control = nullptr;
   return result == 1 ? 0 : 2;

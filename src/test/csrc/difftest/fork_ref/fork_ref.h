@@ -33,6 +33,7 @@ void difftest_ref_fork_publish(Difftest *self);
 // Seal retained DUT windows and pause for the ordered SLOW checker.
 void difftest_ref_fork_fast_error(bool include_current_window);
 int difftest_ref_fork_finish(bool bounded = false);
+uint64_t difftest_ref_fork_checked_cycle();
 bool difftest_ref_fork_bounded_endpoint();
 int difftest_ref_fork_idle();
 void difftest_ref_fork_abort_child();
