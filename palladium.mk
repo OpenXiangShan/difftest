@@ -25,6 +25,10 @@ endif
 IXCOM_FLAGS  	 = -clean -64 -ua +sv +ignoreSimVerCheck +xe_alt_xlm
 ifeq ($(SYNTHESIS), 1)
 IXCOM_FLAGS 	+= +1xua
+PLDM_THREADS ?= 0
+ifneq ($(PLDM_THREADS),0)
+IXCOM_FLAGS 	+= -vavlogargs "-db2" -vaelabargs "-parallel $(PLDM_THREADS)" -parallelNL
+endif
 else
 IXCOM_FLAGS 	+= +iscDelay+tb_top -enableLargeSizeMem
 endif
