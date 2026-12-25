@@ -39,7 +39,6 @@ $(GSIM_GEN_CSRC_DIR)/$(SIM_TOP)0.cpp: $(RTL_DIR)/$(SIM_TOP).fir
 	@printf '\n[gsim] Generating C++ files...\n' >> $(TIMELOG)
 	@date -R | tee -a $(TIMELOG)
 	$(TIME_CMD) $(GSIM_BIN) $(GSIM_FLAGS) --dir $(@D) $<
-	@find $(@D) -maxdepth 1 -name '$(SIM_TOP)[0-9]*.cpp' ! -newer $< -delete
 
 gsim-gen-cpp: $(GSIM_GEN_CSRC_DIR)/$(SIM_TOP)0.cpp
 
@@ -68,7 +67,7 @@ endif
 define GSIM_CXX_TEMPLATE =
 $(1): $(2) $(THIS_MAKEFILE) $(5)
 	@mkdir -p $$(@D) && echo + CXX $$<
-	@$(GSIM_CXX) $$< $(3) -c -o $$@
+	@$(GSIM_CXX) $$< $(3) -MMD -MP -c -o $$@
 $(4) += $(1)
 endef
 
@@ -89,10 +88,12 @@ $(foreach x, $(shell find $(GSIM_GEN_CSRC_DIR) -name "*.cpp" 2> /dev/null), $(ev
 
 $(eval $(call GSIM_LD_TEMPLATE, $(GSIM_EMU_TARGET), $(GSIM_EMU_OBJS), $(GSIM_LDFLAGS)))
 
+-include $(GSIM_EMU_OBJS:.o=.d)
+
 gsim-build-emu: $(GSIM_EMU_TARGET)
 
 gsim-clean-obj:
-	-@rm -f $(GSIM_EMU_OBJS) $(GSIM_EMU_TARGET)
+	-@rm -f $(GSIM_EMU_OBJS) $(GSIM_EMU_OBJS:.o=.d) $(GSIM_EMU_TARGET)
 
 # Profile Guided Optimization
 gsim-gen-emu:

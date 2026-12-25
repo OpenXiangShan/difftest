@@ -315,6 +315,13 @@ class DiffTriggerCSRState extends TriggerCSRState with DifftestBundle {
   override val supportsDelta: Boolean = true
 }
 
+class DiffSSPCSRState extends SSPCSRState with DifftestBundle {
+  override val desiredCppName: String = "sspcsr"
+  override val desiredRegOffset: Option[Int] = Some(10)
+  override val updateDependency: Seq[String] = Seq("commit", "event")
+  override val supportsDelta: Boolean = true
+}
+
 private[difftest] class DiffArchIntRegState extends ArchIntRegState with DifftestBundle {
   override val desiredCppName: String = "xrf"
   override val desiredRegOffset: Option[Int] = Some(0)

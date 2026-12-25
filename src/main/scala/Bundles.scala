@@ -176,6 +176,10 @@ class TriggerCSRState extends DifftestBaseBundle {
   val tinfo = UInt(64.W)
 }
 
+class SSPCSRState extends DifftestBaseBundle {
+  val ssp = UInt(64.W)
+}
+
 class ArchRenameTable(numRegs: Int, numPhyRegs: Int) extends DifftestBaseBundle {
   val value = Vec(numRegs, UInt(log2Ceil(numPhyRegs).W))
 }
@@ -468,6 +472,8 @@ class AmuCtrlEvent extends DifftestBaseBundle with HasValid {
   val types2 = UInt(3.W)
   val typed = UInt(3.W)
   val isfp = Bool()
+
+  val block_scaled = Bool()
 
   def ms: UInt = md
   def ls: Bool = sat

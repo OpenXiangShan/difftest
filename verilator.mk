@@ -61,7 +61,7 @@ VERILATOR_FLAGS += --trace-underscore
 endif
 
 ifneq ($(EMU_THREADS),0)
-VERILATOR_FLAGS += --threads $(EMU_THREADS) --threads-dpi all
+VERILATOR_FLAGS += --threads $(EMU_THREADS) --threads-dpi all -Wno-UNOPTTHREADS
 endif
 
 ifeq ($(EMU_SNAPSHOT),1)

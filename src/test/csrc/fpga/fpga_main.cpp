@@ -325,6 +325,9 @@ void fpga_finish() {
   }
 #endif
 
+  // Disable the DiffTest link after receiver/worker threads stop, before
+  // transport teardown and any ILA upload.
+  xdma_device->fpga_io(HOST_IO_LINK_ENABLE, false);
   delete xdma_device;
 
   if (args.refdrive_trace_name)
@@ -399,8 +402,6 @@ int fpga_get_result(uint8_t step) {
   if (trapCode != STATE_RUNNING) {
     xdma_device->fpga_io(HOST_IO_ILA_TRIGGER, true);
     fpga_ila_triggered = true;
-    // Release endpoint backpressure while ILA collects post-trigger samples.
-    xdma_device->fpga_io(HOST_IO_LINK_ENABLE, false);
     if (trapCode == STATE_GOODTRAP)
       return FPGA_GOODTRAP;
     else

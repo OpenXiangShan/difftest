@@ -120,6 +120,10 @@ MmaVerificationBuffer *MmaVerifier::allocate_buffer(const DifftestAmuCtrlEvent *
   std::unique_ptr<MmaVerificationBuffer> buffer(new MmaVerificationBuffer());
   buffer->amu_event = *amu_event;
   try {
+    if (amu_event->block_scaled) {
+      buffer->scale1.reset(new uint8_t[kMmaScaleRegBytes]);
+      buffer->scale2.reset(new uint8_t[kMmaScaleRegBytes]);
+    }
     buffer->src1 = backend->host[0].acquire(a_sz);
     buffer->src2 = backend->host[1].acquire(b_sz);
     buffer->src3 = backend->host[2].acquire(c_sz);

@@ -22,6 +22,9 @@
 
 namespace cute_mma_model {
 
+// FPEv3 retains two low bits below the FP32 significand during alignment.
+static constexpr int kFp32GuardBits = 2;
+
 enum class FloatFormat : uint8_t {
   Fp8E5M2,
   Fp8E4M3,
@@ -214,14 +217,25 @@ CUTE_MMA_HOST_DEVICE static inline uint64_t shift_right(uint64_t value, int amou
 
 CUTE_MMA_HOST_DEVICE static inline int64_t align_product(const ProductTerm &term, int max_exponent_token) {
   const int shift = max_exponent_token - term.exponent_token;
-  const uint64_t magnitude = shift_right(static_cast<uint64_t>(term.significand) << 3, shift);
+  const uint64_t magnitude = shift_right(static_cast<uint64_t>(term.significand) << (3 + kFp32GuardBits), shift);
   return term.sign ? -static_cast<int64_t>(magnitude) : static_cast<int64_t>(magnitude);
 }
 
 CUTE_MMA_HOST_DEVICE static inline int64_t align_c(const RawFloat &c, int max_exponent_token) {
   const int shift = max_exponent_token - (c.exponent + 511);
-  const uint64_t magnitude = shift_right(c.significand, shift);
+  const uint64_t magnitude = shift_right(static_cast<uint64_t>(c.significand) << kFp32GuardBits, shift);
   return c.sign ? -static_cast<int64_t>(magnitude) : static_cast<int64_t>(magnitude);
+}
+
+// Rebase the guarded sum for the 32-bit normalizer. Scaling an oversized
+// sum drops only bits below the final FP32 significand.
+CUTE_MMA_HOST_DEVICE static inline uint32_t rescale_fp32_sum(int64_t sum, int &exponent_token) {
+  exponent_token -= kFp32GuardBits;
+  while (sum > INT32_MAX || sum < INT32_MIN) {
+    sum /= 2;
+    ++exponent_token;
+  }
+  return static_cast<uint32_t>(sum);
 }
 
 CUTE_MMA_HOST_DEVICE static inline int leading_zeros_32(uint32_t value) {
@@ -312,23 +326,22 @@ CUTE_MMA_HOST_DEVICE static inline uint32_t reduce_fp32_chunk(FloatFormat format
         aligned = align_product(multiply(a, b), max_exponent_token);
       }
 #if defined(__CUDA_ARCH__)
-      // Four aligned magnitudes sum to at most 4 * 2047 * 2047 * 8, which fits in 28 signed bits.
       group_sum += aligned;
 #else
-      group_sum = fixed_add(group_sum, aligned, 28);
+      group_sum = fixed_add(group_sum, aligned, 28 + kFp32GuardBits);
 #endif
     }
 
     if (group < groups_per_half) {
-      first_half = fixed_add(first_half, group_sum, 32);
+      first_half += group_sum;
     } else {
-      second_half = fixed_add(second_half, group_sum, 32);
+      second_half += group_sum;
     }
   }
 
-  first_half = fixed_add(first_half, align_c(c, max_exponent_token), 32);
-  const int64_t reduce_result = uses_second_product_half(format) ? fixed_add(first_half, second_half, 32) : first_half;
-  const uint32_t reduce_bits = static_cast<uint32_t>(reduce_result);
+  first_half += align_c(c, max_exponent_token);
+  const int64_t sum = uses_second_product_half(format) ? first_half + second_half : first_half;
+  const uint32_t reduce_bits = rescale_fp32_sum(sum, max_exponent_token);
 
   if (exceptions.has_nan || (exceptions.has_pos_inf && exceptions.has_neg_inf)) {
     return 0x7fc00000u;
@@ -343,6 +356,167 @@ CUTE_MMA_HOST_DEVICE static inline uint32_t reduce_fp32_chunk(FloatFormat format
     return 0;
   }
   return normalize_fp32(reduce_bits, max_exponent_token);
+}
+
+enum class ScaledFormat : uint8_t {
+  NvFp4,
+  MxFp4,
+  MxInt4,
+  MxFp8E5M2,
+  MxFp8E4M3
+};
+
+CUTE_MMA_HOST_DEVICE static inline int scale_group_size(ScaledFormat format) {
+  return format == ScaledFormat::NvFp4 ? 16 : 32;
+}
+
+CUTE_MMA_HOST_DEVICE static inline int min_int(int lhs, int rhs) {
+  return lhs < rhs ? lhs : rhs;
+}
+
+CUTE_MMA_HOST_DEVICE static inline int max_int(int lhs, int rhs) {
+  return lhs > rhs ? lhs : rhs;
+}
+
+CUTE_MMA_HOST_DEVICE static inline int leading_zeros_64(uint64_t value) {
+#if defined(__CUDA_ARCH__)
+  return __clzll(value);
+#elif defined(__GNUC__) || defined(__clang__)
+  return value == 0 ? 64 : __builtin_clzll(value);
+#else
+  int count = 0;
+  for (int bit = 63; bit >= 0; --bit) {
+    if (((value >> bit) & 1u) != 0)
+      break;
+    ++count;
+  }
+  return count;
+#endif
+}
+
+CUTE_MMA_HOST_DEVICE static inline uint32_t scaled_result(int64_t sum, int exponent, int binary_point,
+                                                          const ExceptionFlags &flags) {
+  if (flags.has_nan || (flags.has_pos_inf && flags.has_neg_inf))
+    return 0x7fc00000u;
+  if (flags.has_pos_inf || flags.has_neg_inf)
+    return flags.has_neg_inf ? 0xff800000u : 0x7f800000u;
+  if (!sum)
+    return 0;
+  const uint64_t mag = sum < 0 ? -sum : sum;
+  const int top = 63 - leading_zeros_64(mag);
+  exponent = wrap_signed(exponent + top - binary_point, 10);
+  const uint32_t sig = top >= 23 ? mag >> (top - 23) : mag << (23 - top);
+  const uint32_t value = exponent <= 0     ? shift_right(sig, 1 - exponent)
+                         : exponent >= 255 ? 0x7f800000u
+                                           : (uint32_t(exponent) << 23) | (sig & 0x7fffffu);
+  return value && sum < 0 ? value | 0x80000000u : value;
+}
+
+CUTE_MMA_HOST_DEVICE static inline int signed_nibble(const uint8_t *row, int lane, bool integer) {
+  const unsigned code = (row[lane / 2] >> (4 * (lane % 2))) & 15;
+  if (integer)
+    return static_cast<int>(code ^ 8) - 8;
+  int twice_e2m1 = 0;
+  switch (code & 7) {
+    case 1: twice_e2m1 = 1; break;
+    case 2: twice_e2m1 = 2; break;
+    case 3: twice_e2m1 = 3; break;
+    case 4: twice_e2m1 = 4; break;
+    case 5: twice_e2m1 = 6; break;
+    case 6: twice_e2m1 = 8; break;
+    case 7: twice_e2m1 = 12; break;
+    default: break;
+  }
+  return (code & 8 ? -1 : 1) * twice_e2m1;
+}
+
+CUTE_MMA_HOST_DEVICE static inline uint32_t scaled_chunk(ScaledFormat format, const uint8_t *a, const uint8_t *b,
+                                                         const uint8_t *sa, const uint8_t *sb, int lanes, int width,
+                                                         uint32_t c_bits) {
+  const RawFloat c = decode_fp32(c_bits);
+  ExceptionFlags flags = {c.is_nan, c.is_inf && !c.sign, c.is_inf && c.sign};
+  const bool nv = format == ScaledFormat::NvFp4;
+  const int group = scale_group_size(format);
+  for (int k = 0; k < lanes; k += group) {
+    const unsigned mask = nv ? 127 : 255;
+    flags.has_nan |= (sa[k / group] & mask) == mask || (sb[k / group] & mask) == mask;
+  }
+  const int ce = c.exponent + 127;
+  int64_t sum = 0;
+  if (format <= ScaledFormat::MxInt4) {
+    int exponent[8] = {}, mantissa[8] = {}, maximum = 0;
+    int dot[8] = {};
+    for (int k = 0; k < lanes; ++k) {
+      const int product =
+          signed_nibble(a, k, format == ScaledFormat::MxInt4) * signed_nibble(b, k, format == ScaledFormat::MxInt4);
+      dot[k / 16] += product;
+      if (!product)
+        continue;
+      const int as = sa[k / group], bs = sb[k / group];
+      if (nv) {
+        if (!(as & 127) || !(bs & 127))
+          continue;
+        const int ae = (as >> 3) & 15, be = (bs >> 3) & 15;
+        exponent[k / 16] = max_int(1, ae) + max_int(1, be);
+        mantissa[k / 16] = ((ae ? 8 : 0) + (as & 7)) * ((be ? 8 : 0) + (bs & 7));
+      } else {
+        exponent[k / 16] = as + bs;
+        mantissa[k / 16] = format == ScaledFormat::MxInt4 ? 16 : 64;
+      }
+      maximum = max_int(maximum, exponent[k / 16]);
+    }
+    const int bias = nv ? 14 : 254;
+    const int c_scale = c.is_zero ? -512 : ce - 127 + bias;
+    const bool threshold = !nv && c.is_zero && maximum < 115;
+    const bool use_c = c_scale > maximum || !maximum;
+    const int shift_base = threshold ? 115 : use_c ? c_scale : maximum;
+    const int block_exp = threshold ? -12 : use_c ? ce : maximum - bias + 127;
+    for (int i = 0; i < (lanes + 15) / 16; ++i) {
+      const int64_t value = wrap_signed(dot[i], 13);
+      const uint64_t mag = value < 0 ? -value : value;
+      const uint64_t scaled = (mag * mantissa[i]) << 27;
+      const int64_t term = shift_right(scaled, (shift_base - exponent[i]) & 511);
+      sum += value < 0 ? -term : term;
+    }
+    const int64_t cterm = shift_right(uint64_t(c.significand) << 12, (shift_base - c_scale) & 511);
+    return scaled_result(sum + (c.sign ? -cterm : cterm), block_exp, 35, flags);
+  }
+  const FloatFormat fmt = format == ScaledFormat::MxFp8E5M2 ? FloatFormat::Fp8E5M2 : FloatFormat::Fp8E4M3;
+  const int bias = format == ScaledFormat::MxFp8E5M2 ? 30 : 14;
+  ProductTerm products[64] = {};
+  int peak[2] = {}, scale[2] = {}, threshold[2] = {};
+  for (int k = 0; k < lanes; ++k) {
+    auto &v = products[k];
+    v = multiply(decode_source(a[k], fmt), decode_source(b[k], fmt));
+    update_exceptions(&flags, v);
+    if (v.exponent_token) {
+      v.exponent_token += bias - 511;
+      peak[k / (width / 2)] = max_int(peak[k / (width / 2)], v.exponent_token);
+      scale[k / 32] = sa[k / 32] + sb[k / 32];
+    }
+  }
+  if (width == 32)
+    scale[1] = scale[0];
+  int common = c.is_zero ? -512 : ce + bias - 127;
+  bool tiny = c.is_zero;
+  for (int h = 0; h < 2; ++h) {
+    threshold[h] = wrap_signed(248 + bias - 127 - scale[h], 10);
+    tiny &= threshold[h] > peak[h];
+    scale[h] = wrap_signed(scale[h] - 254, 9);
+    if (peak[h])
+      common = max_int(common, peak[h] + scale[h]);
+  }
+  for (int k = 0; k < lanes; ++k) {
+    const int h = k / (width / 2);
+    const int local = (tiny ? threshold[h] : common - scale[h]) & 1023;
+    const auto &v = products[k];
+    const int shift = local >= 128 ? 31 : min_int(31, max_int(0, (local - v.exponent_token) & 127));
+    const int64_t term = (uint64_t(v.significand) << (3 + kFp32GuardBits)) >> shift;
+    sum += v.sign ? -term : term;
+  }
+  const int64_t cterm =
+      shift_right(uint64_t(c.significand) << kFp32GuardBits, min_int(31, max_int(0, common - (ce + bias - 127))));
+  return scaled_result(sum + (c.sign ? -cterm : cterm), tiny ? -6 : common - bias + 127, 23 + kFp32GuardBits, flags);
 }
 
 } // namespace cute_mma_model
