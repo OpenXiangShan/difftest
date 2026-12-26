@@ -81,7 +81,7 @@ endif # ifdef LLVM_PROFDATA
 					   PGO_LDFLAGS="-fprofile-use=$(PGO_DIR)"
 else # ifneq ($(PGO_BOLT),1)
 	@echo "Building emu..."
-	@$(MAKE) $(PGO_BUILD_TARGET) PGO_LDFLAGS="-Wl,--emit-relocs -fuse-ld=bfd"
+	@$(MAKE) $(PGO_BUILD_TARGET) PGO_LDFLAGS="$(PGO_LDFLAGS) -Wl,--emit-relocs -fuse-ld=bfd"
 	@mv $(PGO_TARGET) $(PGO_TARGET).pre-bolt
 	@sync -d $(BUILD_DIR) $(PGO_EMU_DIR)
 	@echo "Training emu with PGO Workload..."
