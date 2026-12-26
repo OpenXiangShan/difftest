@@ -540,6 +540,12 @@ void Difftest::init_checkers() {
 
 void Difftest::update_nemuproxy(int coreid, size_t ram_size = 0) {
   proxy = new REF_PROXY(coreid, ram_size);
+#ifdef CONFIG_DIFFTEST_TRACEEXT
+  if (!proxy->enable_trace_ext()) {
+    fprintf(stderr, "TraceExt requires a NEMU REF exporting difftest_trace_ext\n");
+    std::exit(EXIT_FAILURE);
+  }
+#endif // CONFIG_DIFFTEST_TRACEEXT
 
 #ifdef CONFIG_DIFFTEST_AMUCTRLEVENT
   mma_verifier = new MmaVerifier();
@@ -752,6 +758,15 @@ inline int Difftest::check_all() {
       }
     }
   }
+
+#ifdef CONFIG_DIFFTEST_TRACEEXT
+  // The instruction and trap checkers have captured REF events for this batch.
+  // Encoder ingress can lag retirement. The checker prints its own diagnostic
+  // and STATE_ERROR takes the common Difftest abort path.
+  if (!proxy->trace_ext.step(*dut, state->coreid)) {
+    return DiffTestChecker::STATE_ERROR;
+  }
+#endif // CONFIG_DIFFTEST_TRACEEXT
 
 #if defined(CONFIG_DIFFTEST_STOREEVENT) && !defined(CONFIG_DIFFTEST_SQUASH)
   // A preCommit store can arrive before its own slot executes. Wait for the
