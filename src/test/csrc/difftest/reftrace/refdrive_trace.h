@@ -22,6 +22,7 @@
 #include "fork_ref/ref_drive.h"
 
 struct RefDriveTraceEntry {
+  static constexpr uint64_t PER_FILE = 4096;
   RefDriveState state{};
   uint8_t terminal = 0;
 };
@@ -30,6 +31,9 @@ void difftest_refdrive_trace_configure(const CommonArgs &args);
 void difftest_refdrive_trace_dump(int step);
 void difftest_refdrive_trace_record(const DiffTestState &dut);
 bool difftest_refdrive_trace_pending();
-void difftest_refdrive_trace_finish();
+#ifdef CONFIG_DIFFTEST_FORK_REF
+uint64_t difftest_refdrive_trace_windows();
+#endif
+bool difftest_refdrive_trace_finish();
 
 #endif

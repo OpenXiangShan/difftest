@@ -219,6 +219,7 @@ protected:
 public:
   // Select at startup or an established fork boundary.
   bool set_ref_mode(RefExecMode mode);
+  void discard_fast_events();
   int flush_fast_ref() {
     return fast_ref_enabled ? fast_ref_checker->flush() : DiffTestChecker::STATE_OK;
   }

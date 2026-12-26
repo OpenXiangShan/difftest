@@ -104,6 +104,11 @@ enum {
 struct DifftestStateHash {
   uint64_t state_lo, state_hi;
   uint64_t store_lo, store_hi, store_count;
+
+  bool operator==(const DifftestStateHash &other) const {
+    return state_lo == other.state_lo && state_hi == other.state_hi && store_lo == other.store_lo &&
+           store_hi == other.store_hi && store_count == other.store_count;
+  }
 };
 enum RefExecMode {
   REF_EXEC_FAST = 0,
@@ -168,7 +173,8 @@ public:
 #endif
 #ifdef CONFIG_DIFFTEST_FORK_REF
 #define REF_FORK(f) \
-  f(ref_state_hash, difftest_state_hash, int, void*)
+  f(ref_state_hash, difftest_state_hash, int, void*) \
+  f(ref_trigger_checkpoint, difftest_trigger_checkpoint, void, const char*)
 #else
 #define REF_FORK(f)
 #endif
@@ -317,6 +323,7 @@ public:
   bool require_exec_mode_interfaces(bool with_fork);
 #endif
 #ifdef CONFIG_DIFFTEST_FORK_REF
+  using AbstractRefProxy::ref_trigger_checkpoint;
   inline bool state_hash(DifftestStateHash &hash) {
     return ref_state_hash && ref_state_hash(&hash) == 0;
   }
