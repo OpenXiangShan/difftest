@@ -112,25 +112,63 @@ end
   `define RESET_COUNTER
 `endif
 
+`ifdef CONFIG_HAS_SOC_ASYNC_CLOCK
+integer soc_half_period_cached = 0;
+function automatic integer get_soc_half_period();
+  integer half_period;
+  begin
+    if (soc_half_period_cached == 0) begin
+      half_period = 1;
+      void'($value$plusargs("soc-half-period=%d", half_period));
+      if (half_period <= 0) $fatal(1, "soc-half-period must be positive");
+      soc_half_period_cached = half_period;
+    end
+    get_soc_half_period = soc_half_period_cached;
+  end
+endfunction
+`endif // CONFIG_HAS_SOC_ASYNC_CLOCK
+
 `ifndef RESET_COUNTER
 initial begin
+`ifdef CONFIG_HAS_SOC_ASYNC_CLOCK
+  integer reset_delay;
+  reset_delay = 4 * get_soc_half_period();
+  if (reset_delay < 100) reset_delay = 100;
+  #(reset_delay) reset <= 1'b0;
+`else
   #100 reset = 0;
+`endif // CONFIG_HAS_SOC_ASYNC_CLOCK
+end
+`else
+`ifdef CONFIG_HAS_SOC_ASYNC_CLOCK
+reg [31:0] reset_counter;
+integer reset_cycles;
+initial begin
+  reset_counter = 32'd0;
+  reset_cycles = 2 * get_soc_half_period();
+  if (reset_cycles < 100) reset_cycles = 100;
 end
 `else
 reg [7:0] reset_counter;
 initial reset_counter = 0;
+`endif // CONFIG_HAS_SOC_ASYNC_CLOCK
 always @(posedge clock) begin
 `ifdef ENABLE_WORKLOAD_SWITCH
   if (workload_switch) begin
-    reset_counter <= 8'd0;
+    reset_counter <= '0;
     reset         <= 1'b1;
     $display("workload switch");
   end
   else
 `endif // ENABLE_WORKLOAD_SWITCH
   begin
+`ifdef CONFIG_HAS_SOC_ASYNC_CLOCK
+    reset_counter <= reset_counter + 32'd1;
+    if (reset && (reset_counter == reset_cycles)) begin
+`else
     reset_counter <= reset_counter + 8'd1;
     if (reset && (reset_counter == 8'd100)) begin
+`endif // CONFIG_HAS_SOC_ASYNC_CLOCK
       reset <= 1'b0;
     end
   end
@@ -230,8 +268,103 @@ DifftestClockGate gate(
   assign core_clock = sim_clock;
 `endif // CONFIG_DIFFTEST_CLOCKGATE
 
+`ifdef CONFIG_HAS_SOC_ASYNC_CLOCK
+wire soc_gated_clock;
+reg soc_clock;
+initial begin
+  integer soc_half_period;
+  soc_half_period = get_soc_half_period();
+  soc_clock = 1'b0;
+  forever #(soc_half_period) soc_clock = ~soc_clock;
+end
+`ifdef CONFIG_DIFFTEST_CLOCKGATE
+// Closed-loop pulse-preserving clock-enable handshake matching FPGA clk_en_cdc:
+// hold clock_enable high until soc_clock observes it so isolated core resume
+// pulses are never missed by a slower soc_clock.
+reg       soc_en_hold;
+reg       soc_resume_pending;
+reg [1:0] soc_en_state;
+reg [1:0] soc_en_ack_sync;
+reg [1:0] soc_clock_enable_sync;
+
+always @(posedge soc_clock or posedge reset) begin
+  if (reset)
+    soc_clock_enable_sync <= 2'b11;
+  else
+    soc_clock_enable_sync <= {soc_clock_enable_sync[0], soc_en_hold};
+end
+
+always @(posedge sim_clock or posedge reset) begin
+  if (reset) begin
+    soc_en_ack_sync    <= 2'b11;
+    soc_en_state       <= 2'd0;
+    soc_en_hold        <= 1'b1;
+    soc_resume_pending <= 1'b0;
+  end else begin
+    soc_en_ack_sync <= {soc_en_ack_sync[0], soc_clock_enable_sync[1]};
+    case (soc_en_state)
+      2'd0: begin // RUN
+        soc_resume_pending <= 1'b0;
+        if (!clock_enable) begin
+          soc_en_hold  <= 1'b0;
+          soc_en_state <= 2'd1;
+        end else begin
+          soc_en_hold <= 1'b1;
+        end
+      end
+      2'd1: begin // PAUSE_WAIT_LOW
+        soc_en_hold <= 1'b0;
+        if (clock_enable) soc_resume_pending <= 1'b1;
+        if (!soc_en_ack_sync[1]) begin
+          if (clock_enable || soc_resume_pending) begin
+            soc_en_hold        <= 1'b1;
+            soc_resume_pending <= 1'b0;
+            soc_en_state       <= 2'd3;
+          end else begin
+            soc_en_state <= 2'd2;
+          end
+        end
+      end
+      2'd2: begin // PAUSED
+        soc_resume_pending <= 1'b0;
+        if (clock_enable) begin
+          soc_en_hold  <= 1'b1;
+          soc_en_state <= 2'd3;
+        end else begin
+          soc_en_hold <= 1'b0;
+        end
+      end
+      default: begin // RUN_WAIT_HIGH
+        soc_en_hold        <= 1'b1;
+        soc_resume_pending <= 1'b0;
+        if (soc_en_ack_sync[1]) begin
+          if (!clock_enable) begin
+            soc_en_hold  <= 1'b0;
+            soc_en_state <= 2'd1;
+          end else begin
+            soc_en_state <= 2'd0;
+          end
+        end
+      end
+    endcase
+  end
+end
+
+DifftestClockGate soc_gate(
+  .CK(soc_clock),
+  .E(soc_clock_enable_sync[1]),
+  .Q(soc_gated_clock)
+);
+`else
+  assign soc_gated_clock = soc_clock;
+`endif // CONFIG_DIFFTEST_CLOCKGATE
+`endif // CONFIG_HAS_SOC_ASYNC_CLOCK
+
 SimTop sim(
   .clock(core_clock),
+`ifdef CONFIG_HAS_SOC_ASYNC_CLOCK
+  .socAsyncClock(soc_gated_clock),
+`endif // CONFIG_HAS_SOC_ASYNC_CLOCK
   .reset(reset),
 `ifdef FPGA_SIM
   .difftest_pcie_clock(difftest_pcie_clock),
@@ -288,6 +421,9 @@ SimTop sim(
 
 DifftestEndpoint difftest(
   .clock(sim_clock),
+`ifdef CONFIG_HAS_SOC_ASYNC_CLOCK
+  .soc_async_clock(soc_gated_clock),
+`endif // CONFIG_HAS_SOC_ASYNC_CLOCK
   .reset(reset),
 `ifdef ENABLE_WORKLOAD_SWITCH
   .workload_switch(workload_switch),
