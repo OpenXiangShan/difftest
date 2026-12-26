@@ -56,15 +56,11 @@ struct ExceptionFlags {
   bool has_neg_inf;
 };
 
-CUTE_MMA_HOST_DEVICE static inline int source_bytes(FloatFormat format) {
-  switch (format) {
-    case FloatFormat::Fp8E5M2:
-    case FloatFormat::Fp8E4M3: return 1;
-    case FloatFormat::Fp16:
-    case FloatFormat::Bf16: return 2;
-    case FloatFormat::Tf32: return 4;
-  }
-  return 0;
+CUTE_MMA_HOST_DEVICE static constexpr int source_bytes(FloatFormat format) {
+  return format == FloatFormat::Fp8E5M2 || format == FloatFormat::Fp8E4M3 ? 1
+         : format == FloatFormat::Fp16 || format == FloatFormat::Bf16     ? 2
+         : format == FloatFormat::Tf32                                    ? 4
+                                                                          : 0;
 }
 
 CUTE_MMA_HOST_DEVICE static inline bool uses_second_product_half(FloatFormat format) {
