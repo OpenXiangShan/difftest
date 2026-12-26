@@ -33,6 +33,7 @@
 #include <filesystem>
 #include <functional>
 #include <memory>
+#include <pthread.h>
 #include <stdexcept>
 #include <string>
 #include <unistd.h>
@@ -46,6 +47,11 @@
 template <class Model> constexpr bool has_waveform = requires { &Model::dump_waveform; };
 template <class Model> constexpr bool has_deep_trace = requires { &Model::Debug::dump_waveform; };
 template <class Model> constexpr bool has_debug_history = requires { &Model::Debug::transfer_history; };
+template <class Model>
+constexpr bool has_fork_hooks = requires(Model &model) {
+  model.prepare_fork();
+  model.resume_after_fork();
+};
 template <class Model>
 constexpr bool has_snapshot = requires {
   &Model::save_snapshot;
@@ -61,6 +67,27 @@ static_assert(has_coverage<GRHSIM_MODEL> == GRHSIM_COVERAGE, "Match EMU_COVERAGE
 class GrhsimSim final : public Simulator {
 private:
   GRHSIM_MODEL dut;
+  inline static thread_local GRHSIM_MODEL *fork_model = nullptr;
+
+  template <class Model> static void enable_fork(Model &model) {
+    if constexpr (has_fork_hooks<Model>) {
+      static const int status = pthread_atfork(
+          [] {
+            if (Model *active = fork_model)
+              active->prepare_fork();
+          },
+          [] {
+            if (Model *active = fork_model)
+              active->resume_after_fork();
+          },
+          [] { fork_model = nullptr; });
+      if (status || fork_model)
+        throw std::runtime_error("Cannot register GRHSIM fork handlers");
+      fork_model = &model;
+    } else {
+      throw std::runtime_error("Regenerate the GRHSIM model with LightSSS fork hooks");
+    }
+  }
 #if GRHSIM_SNAPSHOT
   // Match Verilator's two rolling slots. Only nonzero words need backing pages.
   struct Slot {
@@ -100,7 +127,7 @@ private:
 
   // FST truncates the file before the emulator opens the guest image.
   static void check_debug_paths(const CommonArgs &args, const char *coverage = nullptr) {
-    const char *wave = args.enable_waveform ? args.wave_path : nullptr;
+    const char *wave = args.enable_waveform || args.enable_fork ? args.wave_path : nullptr;
     auto same_file = [](const char *a, const char *b) {
       if (!a || !*a || !b || !*b)
         return false;
@@ -155,6 +182,7 @@ private:
   }
 #endif
 #if GRHSIM_WAVEFORM
+  const char *fork_wave_path = nullptr;
   // waveform_init creates the observer before enabling tracing.
   void dump_waveform() {
 #if GRHSIM_DEEP_TRACE
@@ -270,6 +298,11 @@ public:
   }
 #endif
 
+  ~GrhsimSim() override {
+    if (fork_model == &dut)
+      fork_model = nullptr;
+  }
+
 #if GRHSIM_COVERAGE
   void save_coverage() const override {
     if (!debug || coverage_path.empty())
@@ -278,7 +311,27 @@ public:
   }
 #endif
 
+  void atClone() override {
+#if GRHSIM_COVERAGE
+    coverage_path.clear();
+#endif
+    []<class Model>(Model &model) {
+      if constexpr (has_fork_hooks<Model>)
+        model.resume_after_fork();
+    }(dut);
+  }
+
   void configure_debug(const CommonArgs &args) override try {
+    if (args.enable_fork) {
+      enable_fork(dut);
+      if (args.enable_snapshot)
+        throw std::runtime_error("Choose either GRHSIM file snapshots or LightSSS");
+      if (common_splitview_is_active())
+        throw std::runtime_error("Disable splitview with DIFFTEST_SPLITVIEW=0 for LightSSS");
+#if GRHSIM_WAVEFORM
+      fork_wave_path = args.wave_path;
+#endif
+    }
     if (args.enable_snapshot || args.snapshot_path) {
       if (!GRHSIM_SNAPSHOT)
         throw std::runtime_error("Snapshot not supported. Build GRHSIM with EMU_SNAPSHOT=1");
@@ -287,11 +340,10 @@ public:
         throw std::runtime_error("File snapshots require a reference model or a NO_DIFF=1 build");
 #endif
     }
-    if (args.enable_fork)
-      throw std::runtime_error("GRHSIM does not support LightSSS (--enable-fork)");
-    if (args.enable_waveform && args.wave_path && !*args.wave_path)
+    const bool waveform = args.enable_waveform || args.enable_fork;
+    if (waveform && args.wave_path && !*args.wave_path)
       throw std::runtime_error("Empty GRHSIM waveform path");
-    if (args.enable_waveform && !GRHSIM_WAVEFORM)
+    if (waveform && !GRHSIM_WAVEFORM)
       throw std::runtime_error("Waveform not supported. Build GRHSIM with EMU_TRACE=fst");
     const char *coverage = nullptr;
 #if GRHSIM_COVERAGE
@@ -305,10 +357,10 @@ public:
     }
 #endif
 #if GRHSIM_COVERAGE || GRHSIM_DEEP_TRACE
-    if (has_debug_history<GRHSIM_MODEL> && args.enable_waveform)
+    if (has_debug_history<GRHSIM_MODEL> && waveform)
       observer();
 #endif
-    if (args.enable_waveform || coverage)
+    if (waveform || coverage)
       check_debug_paths(args, coverage);
   } catch (const std::exception &error) {
     debug_error(error);
@@ -321,7 +373,7 @@ public:
 
 #if GRHSIM_WAVEFORM
   void waveform_init(uint64_t cycles) override {
-    waveform_init(cycles, nullptr);
+    waveform_init(cycles, fork_wave_path);
   }
 
   void waveform_init(uint64_t cycles, const char *filename) override try {

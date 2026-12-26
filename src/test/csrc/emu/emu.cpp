@@ -236,7 +236,8 @@ Emulator::~Emulator() {
 #endif // ENABLE_RUNAHEAD
 
   if (args.enable_fork && !is_fork_child()) {
-    bool need_wakeup = trapCode != STATE_GOODTRAP && trapCode != STATE_LIMIT_EXCEEDED && trapCode != STATE_SIG;
+    bool need_wakeup = trapCode != STATE_GOODTRAP && trapCode != STATE_LIMIT_EXCEEDED && trapCode != STATE_SIG &&
+                       trapCode != STATE_SIM_EXIT;
     if (need_wakeup) {
       lightsss->wakeup_child(cycles);
     } else {
@@ -565,7 +566,8 @@ int Emulator::tick() {
 #if !defined(CONFIG_NO_DIFFTEST) && defined(CONFIG_DIFFTEST_AMUCTRLEVENT)
           difftest_mma_start_all();
 #endif // !CONFIG_NO_DIFFTEST && CONFIG_DIFFTEST_AMUCTRLEVENT
-          return -1;
+          trapCode = STATE_ABORT;
+          return trapCode;
         case FORK_CHILD: fork_child_init();
         default: break;
       }
@@ -738,7 +740,8 @@ void Emulator::fork_child_init() {
 #ifdef ENABLE_SIMULATOR_DEBUG_INFO
   // let simulator print debug info
   for (int i = 0; i < NUM_CORES; i++) {
-    difftest[i]->proxy->set_debug(true);
+    if (difftest[i]->proxy)
+      difftest[i]->proxy->set_debug(true);
   }
 #endif
 #endif // CONFIG_NO_DIFFTEST
