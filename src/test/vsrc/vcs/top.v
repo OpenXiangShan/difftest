@@ -219,7 +219,9 @@ xdma_wrapper xdma(
 `endif // FPGA_SIM
 
 wire core_clock;
-`ifdef CONFIG_DIFFTEST_CLOCKGATE
+`ifdef CONFIG_DIFFTEST_INTERNAL_CLOCKGATE
+  assign core_clock = sim_clock;
+`elsif CONFIG_DIFFTEST_CLOCKGATE
 wire clock_enable;
 DifftestClockGate gate(
   .CK(sim_clock),
@@ -269,10 +271,12 @@ SimTop sim(
   .difftest_cfg_axilite_rresp(cfg_rresp),
   .difftest_cfg_axilite_rready(cfg_rready),
 `endif // FPGA_SIM
+`ifndef CONFIG_DIFFTEST_INTERNAL_CLOCKGATE
 `ifdef CONFIG_DIFFTEST_CLOCKGATE
   .difftest_ref_clock(sim_clock),
   .difftest_clock_enable(clock_enable),
 `endif // CONFIG_DIFFTEST_CLOCKGATE
+`endif // !CONFIG_DIFFTEST_INTERNAL_CLOCKGATE
   .difftest_logCtrl_begin(difftest_logCtrl_begin),
   .difftest_logCtrl_end(difftest_logCtrl_end),
   .difftest_logCtrl_level(difftest_logCtrl_level),

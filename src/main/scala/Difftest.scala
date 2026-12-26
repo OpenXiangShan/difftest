@@ -738,8 +738,11 @@ object DifftestModule {
     gateway
   }
 
-  def top[T <: RawModule with HasDiffTestInterfaces](cpuGen: => T, modPrefix: Option[String]): SimTop[T] =
-    new SimTop(cpuGen, modPrefix)
+  def top[T <: RawModule with HasDiffTestInterfaces](
+    cpuGen: => T,
+    modPrefix: Option[String],
+    gatewayLayer: Option[chisel3.layer.Layer] = None,
+  ): SimTop[T] = new SimTop(cpuGen, modPrefix, gatewayLayer)
 
   def top[T <: RawModule with HasDiffTestInterfaces](cpuGen: => T): SimTop[T] = top[T](cpuGen, None)
 
