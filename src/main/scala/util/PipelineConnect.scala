@@ -20,20 +20,36 @@ import chisel3.util._
 import difftest.DifftestBundle
 
 object PipelineConnect {
-  private def connect[T <: Data](left: DecoupledIO[T], right: DecoupledIO[T], rightOutFire: Bool): T = {
+  // When `dataClock` is provided, payload registers omit fabric CE and rely on
+  // `dataClock` toggling on the exact `left.valid && right.ready` cycles outside
+  // reset, while `valid` remains on the implicit clock to handle drain/reset.
+  private def connect[T <: Data](
+    left: DecoupledIO[T],
+    right: DecoupledIO[T],
+    rightOutFire: Bool,
+    dataClock: Option[Clock] = None,
+  ): T = {
     val valid = RegInit(false.B)
     when(rightOutFire) { valid := false.B }
     when(left.valid && right.ready) { valid := true.B }
 
-    val data = RegEnable(left.bits, left.valid && right.ready)
+    val data = dataClock match {
+      case Some(clk) => withClock(clk) { RegNext(left.bits) }
+      case None      => RegEnable(left.bits, left.valid && right.ready)
+    }
     left.ready := right.ready
     right.bits := data
     right.valid := valid
     data
   }
 
-  def apply[T <: Data](left: DecoupledIO[T], right: DecoupledIO[T], rightOutFire: Bool): T =
-    connect(left, right, rightOutFire)
+  def apply[T <: Data](
+    left: DecoupledIO[T],
+    right: DecoupledIO[T],
+    rightOutFire: Bool,
+    dataClock: Option[Clock] = None,
+  ): T =
+    connect(left, right, rightOutFire, dataClock)
 
   def apply(
     left: DecoupledIO[MixedVec[Valid[DifftestBundle]]],
