@@ -71,7 +71,7 @@ int main(int argc, const char *argv[]) {
         throw std::runtime_error("REF drive requires difftest_set_exec_mode/get_instr_count");
       proxy.ref_set_exec_mode(REF_EXEC_FAST);
       proxy.set_debug(args.enable_ref_trace);
-      DiffTrace<RefDriveTraceEntry> trace(args.refdrive_trace_name, true, 4096);
+      DiffTrace<RefDriveTraceEntry> trace(args.refdrive_trace_name, true, RefDriveTraceEntry::PER_FILE);
       drive(proxy, trace);
       proxy.sync();
       printf("REF_DRIVE_COMPLETE PC=0x%lx\n", proxy.state.pc);

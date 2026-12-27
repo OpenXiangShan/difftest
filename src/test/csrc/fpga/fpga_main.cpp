@@ -15,6 +15,9 @@
 ***************************************************************************************/
 
 #include "args.h"
+#ifdef CONFIG_DIFFTEST_FORK_REF
+#include "fork_ref/checkpoint_history.h"
+#endif
 #include "common.h"
 #include "device.h"
 #include "diffstate.h"
@@ -76,7 +79,13 @@ static void fpga_update_ila_base() {
   static uint64_t base = 0;
   if (!args.ila_size)
     return;
-  const uint64_t checked = difftest[0]->get_trap_event()->cycleCnt;
+  uint64_t checked;
+#ifdef CONFIG_DIFFTEST_FORK_REF
+  if (is_xdma_receiver && checkpoint_history_enabled())
+    checked = difftest_ref_fork_checked_cycle();
+  else
+#endif
+    checked = difftest[0]->get_trap_event()->cycleCnt;
   if (checked <= base)
     return;
   if ((checked >> 32) != (base >> 32))
@@ -112,7 +121,7 @@ int main(int argc, const char *argv[]) {
       difftest_ref_fork_leader_exit(fpga_result != FPGA_GOODTRAP && fpga_result != FPGA_EXCEED);
     }
     is_xdma_receiver = true;
-    if (args.refdrive_trace_name) {
+    if (args.refdrive_trace_name || checkpoint_history_enabled()) {
       const unsigned reader = g_packet_pool->add_reader();
       if (reader == MemoryIdxPool::MAX_READERS) {
         g_packet_pool->fail();
@@ -172,6 +181,8 @@ void fpga_init() {
   uint32_t ram_size_mb = ram_size / (1024 * 1024);
 
 #ifdef CONFIG_DIFFTEST_FORK_REF
+  if (args.take_cpt && !checkpoint_history_init(args, args.take_cpt))
+    exit(EXIT_FAILURE);
   try {
     if (args.packet_pool_log2 == 0 || args.packet_pool_log2 >= sizeof(size_t) * 8)
       throw std::invalid_argument("Packet pool order is outside the supported range");
@@ -193,7 +204,7 @@ void fpga_init() {
             const int result = difftest_ref_fork_idle();
             if (is_xdma_receiver)
               fpga_update_ila_base();
-            return result && (result != 1 || !difftest_refdrive_trace_pending());
+            return result && (result != 1 || checkpoint_history_enabled() || !difftest_refdrive_trace_pending());
           },
           [] {
             difftest_ref_fork_abort_child();
@@ -512,6 +523,9 @@ extern "C" void fpga_nstep(uint8_t step) {
       printf("FastEndpoint Result=%d\n", ret);
 #endif
       fflush(stdout);
+      // Keep the pool readable until SLOW has checked the published prefix.
+      if (ret == FPGA_FAIL && checkpoint_history_enabled())
+        difftest_ref_fork_fast_error(false, true);
     }
 #endif
     if (ret == FPGA_FAIL && g_packet_pool)

@@ -82,13 +82,19 @@ void *MemoryIdxPool::map(size_t bytes) {
 
 void MemoryIdxPool::cleanup() {
 #if (CONFIG_DMA_CHANNELS > 1)
-  if (memory_order_ptr)
+  if (memory_order_ptr) {
     munmap(memory_order_ptr, capacity * sizeof(MemoryChunk));
+    memory_order_ptr = nullptr;
+  }
 #endif
-  if (memory_base)
+  if (memory_base) {
     munmap(memory_base, slab_mode ? ring_bytes : capacity * mem_block_size);
-  if (shared)
+    memory_base = nullptr;
+  }
+  if (shared) {
     munmap(shared, sizeof(Shared));
+    shared = nullptr;
+  }
 }
 
 bool MemoryIdxPool::write_slab(uint32_t frame_type, uint64_t aux, const void *payload, uint32_t payload_bytes) {

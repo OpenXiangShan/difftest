@@ -16,6 +16,7 @@
 
 #include "difftest.h"
 #ifdef CONFIG_DIFFTEST_FORK_REF
+#include "fork_ref/checkpoint_history.h"
 #include "fork_ref/fork_ref.h"
 #endif
 #include "common.h"
@@ -46,8 +47,11 @@ static void difftest_signal_handler(int signo) {
 #ifdef CONFIG_DIFFTEST_FORK_REF
   if (difftest_ref_fork_is_child())
     _Exit(128 + signo);
+  const bool graceful = signo == SIGINT || (signo == SIGTERM && checkpoint_history_enabled());
+#else
+  const bool graceful = signo == SIGINT;
 #endif
-  if (signo != SIGINT) {
+  if (!graceful) {
     common_splitview_force_cleanup();
     if (difftest != NULL) {
       difftest_finish();

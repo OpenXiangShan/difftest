@@ -36,6 +36,14 @@ bool Difftest::set_ref_mode(RefExecMode mode) {
   return true;
 }
 
+void Difftest::discard_fast_events() {
+  for (size_t i = 1; i < fast_checkers.size(); ++i)
+    fast_checkers[i]->discard();
+  dut->event.valid = 0;
+  for (auto &commit: dut->commit)
+    commit.valid = 0;
+}
+
 int Difftest::fast_ref_step() {
 #ifdef CONFIG_DIFFTEST_FORK_REF
   const bool fork_check = difftest_ref_fork_enabled();
@@ -46,9 +54,7 @@ int Difftest::fast_ref_step() {
     if (int ret = fast_checkers.front()->step())
       return ret;
     if (!state->has_commit) {
-      for (size_t i = 1; i < fast_checkers.size(); ++i)
-        fast_checkers[i]->discard();
-      dut->event.valid = 0;
+      discard_fast_events();
       return DiffTestChecker::STATE_OK;
     }
   }
