@@ -22,6 +22,8 @@
 #include <stdio.h>
 #include <type_traits>
 
+static constexpr int kFpTileSide = 16;
+
 #ifdef CONFIG_DIFF_MMA_REDUCE_WIDTH_BYTES
 static constexpr int kMmaReduceWidthBytes = CONFIG_DIFF_MMA_REDUCE_WIDTH_BYTES;
 #else
@@ -68,39 +70,6 @@ __device__ __forceinline__ void mmacc_cute_int32_element(const CudaMmaBatchDescr
     acc_bits = cute_mma_model::reduce_int32_chunk(std::is_signed<src1_t>::value, std::is_signed<src2_t>::value,
                                                   src1_row + k_base, src2_row + k_base, valid_lanes,
                                                   kMmaReduceWidthBytes, acc_bits, desc.sat);
-  }
-
-  write_u32_device(src3, i, j, kMmaResultRowBytes, acc_bits);
-}
-
-__device__ __forceinline__ void mfmacc_cute_fp32_element(cute_mma_model::FloatFormat format,
-                                                         const CudaMmaBatchDescriptor &desc, const uint8_t *src1,
-                                                         const uint8_t *src2, uint8_t *src3, int idx) {
-  src1 += desc.src1_offset;
-  src2 += desc.src2_offset;
-  src3 += desc.src3_offset;
-
-  int total = desc.tile_m * desc.tile_n;
-  if (idx >= total) {
-    return;
-  }
-
-  int i = idx / desc.tile_n;
-  int j = idx % desc.tile_n;
-  int src_elem_bytes = cute_mma_model::source_bytes(format);
-  int reduce_chunk_elems = kMmaReduceWidthBytes / src_elem_bytes;
-  const uint8_t *src1_row = src1 + static_cast<size_t>(i) * kMmaSourceRowBytes;
-  const uint8_t *src2_row = src2 + static_cast<size_t>(j) * kMmaSourceRowBytes;
-  uint32_t acc_bits = read_u32_device(src3, i, j, kMmaResultRowBytes);
-
-  for (int k_base = 0; k_base < desc.tile_k; k_base += reduce_chunk_elems) {
-    int valid_lanes = desc.tile_k - k_base;
-    if (valid_lanes > reduce_chunk_elems) {
-      valid_lanes = reduce_chunk_elems;
-    }
-    acc_bits = cute_mma_cuda::reduce_chunk<kMmaReduceWidthBytes>(
-        format, src1_row + static_cast<size_t>(k_base) * src_elem_bytes,
-        src2_row + static_cast<size_t>(k_base) * src_elem_bytes, valid_lanes, acc_bits);
   }
 
   write_u32_device(src3, i, j, kMmaResultRowBytes, acc_bits);
@@ -155,20 +124,44 @@ __global__ void mmacc_cute_int4_batch_kernel(const CudaMmaBatchDescriptor *descr
   write_u32_device(dst, i, j, kMmaResultRowBytes, static_cast<uint32_t>(acc));
 }
 
-__global__ void mfmacc_cute_fp32_batch_kernel(cute_mma_model::FloatFormat format,
-                                              const CudaMmaBatchDescriptor *descriptors, const uint8_t *src1,
-                                              const uint8_t *src2, uint8_t *src3) {
-  const CudaMmaBatchDescriptor &desc = descriptors[blockIdx.y];
-  int idx = blockIdx.x * blockDim.x + threadIdx.x;
-  mfmacc_cute_fp32_element(format, desc, src1, src2, src3, idx);
-}
-
 template <cute_mma_model::FloatFormat Format>
 __global__ void mfmacc_cute_fp32_specialized_kernel(const CudaMmaBatchDescriptor *descriptors, const uint8_t *src1,
                                                     const uint8_t *src2, uint8_t *src3) {
   const CudaMmaBatchDescriptor &desc = descriptors[blockIdx.y];
-  int idx = blockIdx.x * blockDim.x + threadIdx.x;
-  mfmacc_cute_fp32_element(Format, desc, src1, src2, src3, idx);
+  constexpr int side = kFpTileSide;
+  constexpr int chunk = kMmaReduceWidthBytes / cute_mma_model::source_bytes(Format);
+  // One extra word per row avoids bank conflicts when reading B across columns.
+  __shared__ cute_mma_cuda::SharedSource a[side][chunk + 1], b[side][chunk + 1];
+  const int columns = (desc.tile_n + side - 1) / side;
+  const int tiles = columns * ((desc.tile_m + side - 1) / side);
+  // Keep active threads together when the output is narrower than one tile.
+  const bool narrow = desc.tile_n < side && desc.tile_m > desc.tile_n;
+  const int i = narrow ? threadIdx.x % side : threadIdx.x / side;
+  const int j = narrow ? threadIdx.x / side : threadIdx.x % side;
+  src1 += desc.src1_offset;
+  src2 += desc.src2_offset;
+  src3 += desc.src3_offset;
+
+  // The launch counts outputs. Partial tiles can require more tiles than blocks.
+  for (int tile = blockIdx.x; tile < tiles; tile += gridDim.x) {
+    const int row = tile / columns * side, col = tile % columns * side;
+    const bool active = row + i < desc.tile_m && col + j < desc.tile_n;
+    uint32_t acc = active ? read_u32_device(src3, row + i, col + j, kMmaResultRowBytes) : 0;
+    for (int k = 0; k < desc.tile_k; k += chunk) {
+      __syncthreads(); // Finish reading the previous chunk before overwriting it.
+      for (int t = threadIdx.x; t < side * chunk; t += blockDim.x) {
+        const int r = t / chunk, lane = t % chunk;
+        const bool in_k = k + lane < desc.tile_k;
+        a[r][lane].load(Format, src1, row + r, k + lane, in_k && row + r < desc.tile_m);
+        b[r][lane].load(Format, src2, col + r, k + lane, in_k && col + r < desc.tile_n);
+      }
+      __syncthreads();
+      if (active)
+        acc = cute_mma_cuda::reduce_shared<chunk>(a[i], b[j], acc);
+    }
+    if (active)
+      write_u32_device(src3, row + i, col + j, kMmaResultRowBytes, acc);
+  }
 }
 
 static bool report_error(const char *what, cudaError_t err) {
@@ -213,6 +206,11 @@ bool cuda_mma_backend_launch_kernel(CudaMmaType type, const CudaMmaBatchDescript
   dim3 grid(grid_size, static_cast<unsigned int>(count));
   dim3 int_grid((max_output_elements + 1023) / 1024, static_cast<unsigned int>(count));
 
+  // Let even a single output row use one block per tile across its width.
+  constexpr int row_tiles = kMmaResultRowBytes / sizeof(uint32_t) / kFpTileSide;
+  const int thin_tiles = (max_output_elements + kFpTileSide - 1) / kFpTileSide;
+  dim3 fp_grid(max(grid_size, min(row_tiles, thin_tiles)), static_cast<unsigned int>(count));
+
   switch (type) {
     case CudaMmaType::U8U8:
       mmacc_cute_int8_batch_kernel<uint8_t, uint8_t>
@@ -241,23 +239,23 @@ bool cuda_mma_backend_launch_kernel(CudaMmaType type, const CudaMmaBatchDescript
       break;
     case CudaMmaType::Fp8E5M2ToFp32:
       mfmacc_cute_fp32_specialized_kernel<cute_mma_model::FloatFormat::Fp8E5M2>
-          <<<grid, block_size, 0, stream>>>(descriptors, src1, src2, src3);
+          <<<fp_grid, block_size, 0, stream>>>(descriptors, src1, src2, src3);
       break;
     case CudaMmaType::Fp8E4M3ToFp32:
       mfmacc_cute_fp32_specialized_kernel<cute_mma_model::FloatFormat::Fp8E4M3>
-          <<<grid, block_size, 0, stream>>>(descriptors, src1, src2, src3);
+          <<<fp_grid, block_size, 0, stream>>>(descriptors, src1, src2, src3);
       break;
     case CudaMmaType::Fp16ToFp32:
       mfmacc_cute_fp32_specialized_kernel<cute_mma_model::FloatFormat::Fp16>
-          <<<grid, block_size, 0, stream>>>(descriptors, src1, src2, src3);
+          <<<fp_grid, block_size, 0, stream>>>(descriptors, src1, src2, src3);
       break;
     case CudaMmaType::Bf16ToFp32:
       mfmacc_cute_fp32_specialized_kernel<cute_mma_model::FloatFormat::Bf16>
-          <<<grid, block_size, 0, stream>>>(descriptors, src1, src2, src3);
+          <<<fp_grid, block_size, 0, stream>>>(descriptors, src1, src2, src3);
       break;
     case CudaMmaType::Tf32ToFp32:
       mfmacc_cute_fp32_specialized_kernel<cute_mma_model::FloatFormat::Tf32>
-          <<<grid, block_size, 0, stream>>>(descriptors, src1, src2, src3);
+          <<<fp_grid, block_size, 0, stream>>>(descriptors, src1, src2, src3);
       break;
     default: return false;
   }
