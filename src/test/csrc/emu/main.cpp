@@ -17,10 +17,7 @@
 #include "common.h"
 #include "dut.h"
 #include "emu.h"
-#ifdef GRHSIM
-#include <atomic>
-#include <csignal>
-#endif
+#include "splitview.h"
 
 #ifdef FUZZER_LIB
 
@@ -38,24 +35,12 @@ int main(int argc, const char *argv[]) {
   // initialize the design-under-test (DUT)
   auto emu = new Emulator(argc, argv);
 
-#ifdef GRHSIM
-  // A process-group SIGTERM can reach multiple model threads. Only the host
-  // may tear down DiffTest, after the current evaluation has completed.
-  static std::atomic_flag terminate_requested = ATOMIC_FLAG_INIT;
-  terminate_requested.clear(std::memory_order_relaxed);
-  auto previous_sigterm =
-      std::signal(SIGTERM, [](int) { terminate_requested.test_and_set(std::memory_order_relaxed); });
-#endif
-
   // allow assertions only after DUT resets
   common_enable_assert();
+  signals_enable_sigterm();
 
   // main simulation loop
   while (!emu->is_finished()) {
-#ifdef GRHSIM
-    if (terminate_requested.test(std::memory_order_relaxed))
-      signal_num = SIGTERM;
-#endif
     emu->tick();
   }
   bool is_good = emu->is_good();
@@ -68,11 +53,14 @@ int main(int argc, const char *argv[]) {
   stats.display();
 
   common_finish();
-#ifdef GRHSIM
-  std::signal(SIGTERM, previous_sigterm);
-  if (terminate_requested.test(std::memory_order_relaxed))
-    std::raise(SIGTERM);
+#ifndef FUZZER_LIB
+  common_splitview_finish();
 #endif
+  if (signal_num != 0) {
+    const int signo = signal_num.load(std::memory_order_acquire);
+    common_splitview_finish();
+    signals_reraise(signo);
+  }
 
 #if defined(FUZZING) && !defined(FUZZER_LIB)
   if (!is_good) {

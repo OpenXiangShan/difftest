@@ -18,6 +18,7 @@
 #define __COMMON_H
 
 #include "config.h"
+#include "signals.h"
 #include <cassert>
 #include <cerrno>
 #include <cinttypes>
@@ -58,9 +59,6 @@ enum {
 
 extern int assert_count;
 extern const char *emu_path;
-
-extern int signal_num;
-void sig_handler(int signo);
 
 typedef uint64_t rtlreg_t;
 typedef uint64_t vaddr_t;

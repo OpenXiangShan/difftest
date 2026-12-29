@@ -455,7 +455,7 @@ bool checkpoint_history_accept(uint64_t seq, CheckpointPosition end, pid_t pid, 
 bool checkpoint_history_finish(bool export_requested) {
   const bool trace_ok = difftest_refdrive_trace_finish();
   if (export_requested && signal_num) {
-    fprintf(stderr, "[HISTORY_CANCELLED] signal=%d export=0\n", signal_num);
+    fprintf(stderr, "[HISTORY_CANCELLED] signal=%d export=0\n", signal_num.load());
     export_requested = false;
   }
   const auto end = history->at(history->last).pos.window;

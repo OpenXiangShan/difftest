@@ -74,7 +74,7 @@ constexpr std::string_view kExitHintText = "\033[1;35mPress Q/q to exit\033[0m\n
 constexpr const char *kAnsiReset = "\033[0m";
 constexpr const char *kAnsiHeaderUart = "\033[1;92m";
 constexpr const char *kAnsiHeaderLogs = "\033[1;38;5;214m";
-constexpr const char *kTerminalDetachSequence =
+constexpr char kTerminalDetachSequence[] =
     "\033[?9l\033[?1000l\033[?1001l\033[?1002l\033[?1003l\033[?1004l\033[?1005l\033[?1006l\033[?1007l"
     "\033[?1015l\033[?1016l\033[?2004l\033[0m\033[?25h\033[?1049l\033[?1048l\033[?1047l";
 
@@ -266,8 +266,8 @@ struct NativeSplitViewRuntime {
   std::atomic<bool> force_cleanup_started = false;
   int tty_fd = -1;
   int input_fd = -1;
-  int saved_stdout = -1;
-  int saved_stderr = -1;
+  std::atomic<int> saved_stdout{-1};
+  std::atomic<int> saved_stderr{-1};
   int control_pipe_read = -1;
   int control_pipe_write = -1;
   int log_pipe_read = -1;
@@ -277,6 +277,9 @@ struct NativeSplitViewRuntime {
   struct termios saved_input_termios {};
   std::thread render_thread;
 };
+
+static_assert(ATOMIC_BOOL_LOCK_FREE == 2, "splitview atomic<bool> flags must be lock-free");
+static_assert(ATOMIC_INT_LOCK_FREE == 2, "splitview atomic<int> fds must be lock-free");
 
 NativeSplitViewRuntime g_runtime;
 std::string g_splitview_log_path = kDefaultLogPath;
@@ -311,11 +314,15 @@ void close_if_open(int &fd) {
   }
 }
 
-void close_uart_input_fd() {
-  const int fd = g_runtime.uart_input_fd.exchange(-1);
-  if (fd >= 0) {
-    close(fd);
+void close_if_open(std::atomic<int> &fd) {
+  const int cur = fd.exchange(-1, std::memory_order_acq_rel);
+  if (cur >= 0) {
+    close(cur);
   }
+}
+
+void close_uart_input_fd() {
+  close_if_open(g_runtime.uart_input_fd);
 }
 
 void cleanup_pipe_array(std::array<int, 2> &pipe_fds) {
@@ -809,18 +816,21 @@ void drain_late_terminal_input(int input_fd, int timeout_ms);
 
 void write_terminal_detach(int tty_fd) {
   if (tty_fd >= 0) {
-    write_all(tty_fd, kTerminalDetachSequence, std::strlen(kTerminalDetachSequence));
+    write_all(tty_fd, kTerminalDetachSequence, sizeof(kTerminalDetachSequence) - 1);
   }
 }
 
-void restore_terminal_state(int tty_fd, int input_fd, const struct termios *saved_termios, bool have_saved_termios) {
+void restore_terminal_state(int tty_fd, int input_fd, const struct termios *saved_termios, bool have_saved_termios,
+                            bool emergency = false) {
   if (have_saved_termios && input_fd >= 0) {
-    tcsetattr(input_fd, TCSAFLUSH, saved_termios);
+    tcsetattr(input_fd, emergency ? TCSANOW : TCSAFLUSH, saved_termios);
   } else {
     flush_input_queue(input_fd);
   }
   write_terminal_detach(tty_fd);
-  drain_late_terminal_input(input_fd, 20);
+  if (!emergency) {
+    drain_late_terminal_input(input_fd, 20);
+  }
 }
 
 void drain_input_fd_once(int input_fd) {
@@ -883,28 +893,28 @@ void drain_late_terminal_input(int input_fd, int timeout_ms) {
 }
 
 void restore_standard_streams() {
-  if (g_runtime.saved_stdout >= 0) {
-    dup2(g_runtime.saved_stdout, STDOUT_FILENO);
-    close_if_open(g_runtime.saved_stdout);
+  const int saved_stdout = g_runtime.saved_stdout.exchange(-1, std::memory_order_acq_rel);
+  if (saved_stdout >= 0) {
+    dup2(saved_stdout, STDOUT_FILENO);
+    close(saved_stdout);
   }
-  if (g_runtime.saved_stderr >= 0) {
-    dup2(g_runtime.saved_stderr, STDERR_FILENO);
-    close_if_open(g_runtime.saved_stderr);
+  const int saved_stderr = g_runtime.saved_stderr.exchange(-1, std::memory_order_acq_rel);
+  if (saved_stderr >= 0) {
+    dup2(saved_stderr, STDERR_FILENO);
+    close(saved_stderr);
   }
 }
 
-void finalize_terminal_cleanup(bool input_enabled) {
+void finalize_terminal_cleanup(bool input_enabled, bool emergency = false) {
+  g_runtime.active.store(false, std::memory_order_release);
   if (g_runtime.input_capture_released.exchange(true)) {
     g_runtime.input_mode_enabled = false;
-    g_runtime.active = false;
     return;
   }
 
-  close_if_open(g_runtime.uart_pipe_write);
   restore_terminal_state(g_runtime.tty_fd, g_runtime.input_fd, &g_runtime.saved_input_termios,
-                         g_runtime.input_mode_enabled || input_enabled);
+                         g_runtime.input_mode_enabled || input_enabled, emergency);
   g_runtime.input_mode_enabled = false;
-  g_runtime.active = false;
 }
 
 void restore_input_mode(int input_fd, const struct termios &saved_termios, bool enabled) {
@@ -1124,7 +1134,7 @@ void handle_input_event(const InputEvent &event, ScrollState &scroll, PaneBuffer
         detach_splitview_runtime(input_enabled);
         return;
       }
-      signal_num = SIGINT;
+      signal_num.store(SIGINT, std::memory_order_release);
       finish_pending = true;
       finish_ready_at = std::chrono::steady_clock::now() + kFinishDrainQuietTime;
       dirty = true;
@@ -1277,12 +1287,12 @@ void render_loop(int tty_fd, int input_fd, int control_pipe_read, int log_pipe_r
       while (read(control_pipe_read, buf.data(), buf.size()) > 0) {}
       if (g_runtime.detach_requested.exchange(false)) {
         pending_input.clear();
-        should_quit = true;
         detach_splitview_runtime(input_enabled);
+        break;
       }
     }
 
-    if (dirty) {
+    if (dirty && !g_runtime.input_capture_released) {
       if (g_runtime.stopping) {
         break;
       }
@@ -1293,16 +1303,16 @@ void render_loop(int tty_fd, int input_fd, int control_pipe_read, int log_pipe_r
     }
   }
 
-  restore_input_mode(input_fd, g_runtime.saved_input_termios, input_enabled);
-  g_runtime.input_mode_enabled = false;
   if (!g_runtime.input_capture_released) {
+    restore_input_mode(input_fd, g_runtime.saved_input_termios, input_enabled);
+    g_runtime.input_mode_enabled = false;
     finalize_terminal_cleanup(input_enabled);
+  } else {
+    g_runtime.input_mode_enabled = false;
   }
   all_log.finish();
   host_log.finish();
   uart_log.finish();
-  close(log_pipe_read);
-  close(uart_pipe_read);
 }
 
 } // namespace
@@ -1409,6 +1419,8 @@ void common_splitview_finish() {
 
   g_runtime.active = false;
   close_if_open(g_runtime.uart_pipe_write);
+  close_if_open(g_runtime.log_pipe_read);
+  close_if_open(g_runtime.uart_pipe_read);
   close_if_open(g_runtime.tty_fd);
   close_if_open(g_runtime.input_fd);
   close_uart_input_fd();
@@ -1422,21 +1434,15 @@ void common_splitview_finish() {
 }
 
 void common_splitview_force_cleanup() {
+  if (!g_runtime.initialized.load(std::memory_order_acquire) && !g_runtime.active.load(std::memory_order_acquire)) {
+    return;
+  }
   if (!g_runtime.force_cleanup_started.exchange(true)) {
     g_runtime.stopping = true;
     g_runtime.active = false;
 
     restore_standard_streams();
-    finalize_terminal_cleanup(false);
-
-    close_if_open(g_runtime.uart_pipe_write);
-    close_if_open(g_runtime.control_pipe_read);
-    close_if_open(g_runtime.control_pipe_write);
-    close_if_open(g_runtime.log_pipe_read);
-    close_if_open(g_runtime.uart_pipe_read);
-    close_if_open(g_runtime.input_fd);
-    close_uart_input_fd();
-    close_if_open(g_runtime.tty_fd);
+    finalize_terminal_cleanup(false, true);
   }
 }
 

@@ -23,7 +23,6 @@
 #include <chrono>
 #include <cstring>
 #include <errno.h>
-#include <execinfo.h>
 #include <fcntl.h>
 #include <fstream>
 #include <inttypes.h>
@@ -43,21 +42,6 @@
 MemoryIdxPool *g_packet_pool = nullptr;
 
 static const size_t H2C_AXIS_BYTES = CONFIG_DIFFTEST_HOST_AXIS_BYTES;
-
-void signal_handler(int sig) {
-  void *array[20];
-  size_t size;
-  size = backtrace(array, 20);
-
-  fprintf(stderr, "Error: signal %d:\n", sig);
-  backtrace_symbols_fd(array, size, STDERR_FILENO);
-  exit(1);
-}
-
-template <typename Func, typename Obj, typename... Args> void thread_wrapper(Func func, Obj obj, Args... args) {
-  signal(SIGSEGV, signal_handler);
-  (obj->*func)(args...);
-}
 
 FpgaXdma::FpgaXdma(bool fork_readers, size_t pool_slots, bool batch_read) {
 #ifndef FPGA_SIM
@@ -337,12 +321,10 @@ void FpgaXdma::start_transmit_thread() {
   for (int i = 0; i < CONFIG_DMA_CHANNELS; i++) {
     printf("start channel %d \n", i);
     receive_finished[i].store(false);
-    receive_thread[i] = std::thread(thread_wrapper<decltype(&FpgaXdma::read_xdma_thread), FpgaXdma *, int>,
-                                    &FpgaXdma::read_xdma_thread, this, i);
+    receive_thread[i] = std::thread(&FpgaXdma::read_xdma_thread, this, i);
   }
   if (!fork_readers || difftest_refdrive_trace_pending())
-    process_thread =
-        std::thread(thread_wrapper<decltype(&FpgaXdma::process_packets), FpgaXdma *>, &FpgaXdma::process_packets, this);
+    process_thread = std::thread(&FpgaXdma::process_packets, this);
 }
 
 void FpgaXdma::stop_thansmit_thread() {
