@@ -29,18 +29,18 @@ ifneq ($(EMU_COVERAGE),1)
 $(error GRHSIM_COVERAGE_FLAGS requires EMU_COVERAGE=1)
 endif
 endif
-ifeq ($(EMU_TRACE),0)
-ifneq ($(strip $(GRHSIM_TRACE_FLAGS)),)
-$(error GRHSIM_TRACE_FLAGS requires EMU_TRACE=fst)
-endif
-endif
 ifneq ($(filter-out 0 1 fst FST,$(EMU_TRACE)),)
-$(error GRHSIM supports FST only. Use EMU_TRACE=fst or EMU_TRACE=0)
+$(error GRHSIM supports FST only. Use EMU_TRACE=1, EMU_TRACE=fst or EMU_TRACE=0)
+endif
+GRHSIM_TRACE := $(if $(filter 1 fst FST,$(EMU_TRACE)),1,0)
+ifneq ($(strip $(GRHSIM_TRACE_FLAGS)),)
+ifneq ($(GRHSIM_TRACE),1)
+$(error GRHSIM_TRACE_FLAGS requires EMU_TRACE=1 or EMU_TRACE=fst)
+endif
 endif
 ifneq ($(filter-out 0 1,$(EMU_SNAPSHOT)),)
 $(error GRHSIM requires EMU_SNAPSHOT=1 or EMU_SNAPSHOT=0)
 endif
-GRHSIM_TRACE := $(if $(filter 0,$(EMU_TRACE)),0,1)
 GRHSIM_FEATURES := -DGRHSIM_WAVEFORM=$(GRHSIM_TRACE)
 GRHSIM_SNAPSHOT := $(if $(filter 1,$(EMU_SNAPSHOT)),1,0)
 GRHSIM_FEATURES += -DGRHSIM_SNAPSHOT=$(GRHSIM_SNAPSHOT)
