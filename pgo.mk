@@ -33,6 +33,8 @@ PGO_RUN_OPT ?= -i $(PGO_WORKLOAD) --max-cycles=$(PGO_MAX_CYCLE) $(PGO_EMU_ARGS)
 PGO_RUN_OPT += 	1>$(PGO_DIR)/`date +%s`.log \
 				2>$(PGO_DIR)/`date +%s`.err
 
+# Try using numactl to bind $(PGO_THREADS) cores, automatically fallback if failed
+PGO_RUN = sh scripts/pgo/run_pinned.sh $(PGO_THREADS)
 
 pgo-build:
 ifeq ($(and $(PGO_WORKLOAD),$(PGO_CLEAN_OBJ),$(PGO_BUILD_TARGET),$(PGO_TARGET)),)
@@ -50,7 +52,7 @@ ifneq ($(PGO_BOLT),1)
 					   PGO_LDFLAGS="-fprofile-generate=$(PGO_DIR)"
 	@echo "Training emu with PGO Workload..."
 	@sync -d $(BUILD_DIR) $(PGO_EMU_DIR)
-	$(PGO_TARGET) $(PGO_RUN_OPT)
+	$(PGO_RUN) $(PGO_TARGET) $(PGO_RUN_OPT)
 	@sync -d $(BUILD_DIR) $(PGO_EMU_DIR)
 ifdef LLVM_PROFDATA
 # When using LLVM's profile-guided optimization, the raw data can not
@@ -88,13 +90,13 @@ else # ifneq ($(PGO_BOLT),1)
 	@mkdir -p $(PGO_DIR)
 	@sync -d $(BUILD_DIR) $(PGO_EMU_DIR)
 	@((perf record -j any,u -o $(PGO_DIR)/perf.data -- sh -c "\
-		$(PGO_TARGET).pre-bolt $(PGO_RUN_OPT) || true") && \
+		$(PGO_RUN) $(PGO_TARGET).pre-bolt $(PGO_RUN_OPT) || true") && \
 		(TMPDIR=$(PGO_DIR) perf2bolt -p=$(PGO_DIR)/perf.data -o=$(PGO_DIR)/perf.fdata $(PGO_TARGET).pre-bolt || true)) || \
 		(echo -e "\033[31mlinux-perf is not available, fallback to instrumentation-based PGO\033[0m" && \
 		$(LLVM_BOLT) $(PGO_TARGET).pre-bolt \
 			-instrument --instrumentation-file=$(PGO_DIR)/perf.fdata \
 			-o $(PGO_DIR)/emu.instrumented && \
-		($(PGO_DIR)/emu.instrumented $(PGO_RUN_OPT) || true))
+		($(PGO_RUN) $(PGO_DIR)/emu.instrumented $(PGO_RUN_OPT) || true))
 	@echo "Processing BOLT profile data..."
 	@$(LLVM_BOLT) $(PGO_TARGET).pre-bolt -o $(PGO_TARGET) -data=$(PGO_DIR)/perf.fdata -reorder-blocks=ext-tsp || \
 		(echo -e "\033[31mBOLT optimization failed, fallback to non-PGO build\033[0m" && \
