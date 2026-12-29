@@ -81,7 +81,29 @@ A result overwritten inside the pair is invisible to that comparison.
 The pair uses one `sequence` number and adds two to `stats.commits`.
 Only an address calculation followed by an integer MMIO load may use
 `RTL_DIFFTEST_SKIP_MMIO`. The REF executes the first instruction and
-synchronizes the load result. Keep atomics and counter reads separate.
+synchronizes the load result. Neither member may be an atomic or a counter access.
+
+### Counter commits
+
+Set `RTL_DIFFTEST_SKIP_COUNTER` alone for every legal, non-fused counter
+commit. This covers CSRRW, CSRRS, CSRRC and their immediate forms on
+`mcycle`, `minstret` and `mhpmcounter3`–`mhpmcounter31` in M-mode.
+The aliases `0xc00`–`0xc1f` (including `time`) allow only CSRRS/CSRRC
+with rs1=x0 or CSRRSI/CSRRCI with zimm=0. CSRRW and CSRRWI always write.
+The reserved `0xb01`, counter controls, indirect CSRs and interrupt CSRs
+are outside this skip class.
+
+The runtime checks the REF's pre-commit privilege and, for lower-privilege
+alias reads, the applicable `mcounteren`, `scounteren` and `hcounteren` bits.
+Report faults as unflagged trap events so the REF checks the trap.
+For rd=x0 supply `RTL_DIFFTEST_WRITE_NONE` and destination zero. Otherwise
+supply `RTL_DIFFTEST_WRITE_INT` and the encoded rd. The native `skip_one`
+advances the REF PC by four and copies only a nonzero rd from the DUT.
+The REF does not execute the CSR instruction. The checker compares the
+remaining state and next PC before incrementing both `stats.commits` and
+`stats.counter_skips` once. Counter values, write effects and the returned
+rd value are not independently verified. The next ordinary instruction
+executes on the REF as usual.
 
 ### Store commits and Sbuffer writes
 
@@ -137,9 +159,8 @@ cache refill checks and TLB checks are outside this interface.
 
 - Mark every SC with `RTL_DIFFTEST_SC_VALID` and set
   `RTL_DIFFTEST_SC_SUCCESS` only on success.
-- Only integer MMIO loads/stores and read-only counter accesses with a zero
-  source may be skipped. Supply the encoded destination for a read. The
-  checker synchronizes only that destination and compares the remaining state.
+- Only integer MMIO loads/stores and the [counter commits](#counter-commits)
+  above may be skipped.
 - MSIP, MTIP and MEIP are external inputs. SSIP, STIP and SEIP remain
   checked CSR bits because software can also set them.
 

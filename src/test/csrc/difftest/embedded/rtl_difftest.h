@@ -17,7 +17,8 @@ extern "C" {
 #define RTL_DIFFTEST_API
 #endif
 
-/* Counter values are external inputs. Writes are outside the state ABI. */
+/* Direct RV64 counters only. 0xb01 is reserved. Counter values and write
+ * effects are outside the state ABI. */
 static inline int rtl_difftest_counter_access(uint32_t instruction) {
   const unsigned csr = instruction >> 20, funct3 = (instruction >> 12) & 7;
   if ((instruction & 0x7f) != 0x73 || !(funct3 & 3))
@@ -25,8 +26,16 @@ static inline int rtl_difftest_counter_access(uint32_t instruction) {
   return (csr >= 0xc00 && csr <= 0xc1f) || csr == 0xb00 || (csr >= 0xb02 && csr <= 0xb1f);
 }
 
+/* Only CSRRS/CSRRC and their immediate forms suppress a zero-source write. */
 static inline int rtl_difftest_counter_read(uint32_t instruction) {
   return rtl_difftest_counter_access(instruction) && (instruction & (2u << 12)) && ((instruction >> 15) & 31) == 0;
+}
+
+/* Encoding eligibility only. The caller must also check commit and privilege.
+ * The user counter aliases are read-only even in M-mode. */
+static inline int rtl_difftest_counter_skippable(uint32_t instruction) {
+  return (instruction >> 20) >= 0xc00 ? rtl_difftest_counter_read(instruction)
+                                      : rtl_difftest_counter_access(instruction);
 }
 
 typedef struct rtl_difftest_handle rtl_difftest_handle;
@@ -59,7 +68,7 @@ enum rtl_difftest_write_kind
 enum rtl_difftest_event_flags
 {
   RTL_DIFFTEST_SKIP_MMIO = 1u << 0,
-  RTL_DIFFTEST_SKIP_COUNTER = 1u << 1,
+  RTL_DIFFTEST_SKIP_COUNTER = 1u << 1, /* Single committed counter read, write or read-modify-write. */
   RTL_DIFFTEST_SC_VALID = 1u << 2,
   RTL_DIFFTEST_SC_SUCCESS = 1u << 3
 };

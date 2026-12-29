@@ -267,6 +267,25 @@ bool valid_store_range(const rtl_difftest_handle &h, uint64_t addr, unsigned byt
   return remaining >= bytes || !(mask >> remaining);
 }
 
+bool counter_permitted(RefProxy &proxy, uint32_t instruction) {
+  // Check the pre-commit privilege, never the supplied post-state.
+  const auto mode = proxy.state.csr.privilegeMode;
+  if (mode == 3)
+    return true;
+  const unsigned csr = instruction >> 20;
+  if (csr < 0xc00)
+    return false; // Machine counters.
+
+  // mcounteren and scounteren are not in the state ABI. Read the existing
+  // NEMU CSR array only for a lower-privilege access to a read-only alias.
+  constexpr unsigned mcounteren = 0x306, scounteren = 0x106;
+  uint64_t csrs[4096];
+  proxy.ref_csrcpy(csrs, REF_TO_DUT);
+  const uint64_t bit = uint64_t{1} << (csr & 31);
+  return (csrs[mcounteren] & bit) && (mode != 0 || (csrs[scounteren] & bit)) &&
+         (!proxy.state.hcsr.virtMode || (proxy.state.hcsr.hcounteren & bit));
+}
+
 int validate_event(rtl_difftest_handle *h, const rtl_difftest_event &event, const rtl_difftest_state &post,
                    unsigned vec_op) {
   if (event.kind > RTL_DIFFTEST_INTERRUPT || event.write_kind > RTL_DIFFTEST_WRITE_FP || event.destination >= 32 ||
@@ -321,9 +340,9 @@ int validate_event(rtl_difftest_handle *h, const rtl_difftest_event &event, cons
 
   const unsigned skip = event.flags & skip_mask;
   const uint32_t last = event.n_fused ? event.fused_instruction : event.instruction;
-  if ((event.n_fused && rtl_difftest_counter_access(event.instruction)) ||
-      (rtl_difftest_counter_access(last) && (event.n_fused || !rtl_difftest_counter_read(last))))
-    return error(h, RTL_DIFFTEST_UNSUPPORTED, "counter writes and fused counter accesses are unsupported");
+  const bool counter = rtl_difftest_counter_access(last);
+  if (event.n_fused && (rtl_difftest_counter_access(event.instruction) || counter))
+    return error(h, RTL_DIFFTEST_UNSUPPORTED, "fused counter accesses are unsupported");
   if (event.n_fused && ((event.flags & ~RTL_DIFFTEST_SKIP_MMIO) || event.write_kind == RTL_DIFFTEST_WRITE_FP ||
                         (event.instruction & 0x7f) == 0x2f || (last & 0x7f) == 0x2f))
     return error(h, RTL_DIFFTEST_UNSUPPORTED, "fusion does not support atomics, counter skips or FP writes");
@@ -332,6 +351,8 @@ int validate_event(rtl_difftest_handle *h, const rtl_difftest_event &event, cons
   const bool is_sc = (event.instruction & 0xf800007f) == 0x1800002f;
   if (is_sc != bool(event.flags & RTL_DIFFTEST_SC_VALID))
     return error(h, RTL_DIFFTEST_INVALID, "SC instructions require explicit success/failure metadata");
+  if (counter && skip != RTL_DIFFTEST_SKIP_COUNTER)
+    return error(h, RTL_DIFFTEST_UNSUPPORTED, "counter commits require a counter skip");
   if (!skip)
     return RTL_DIFFTEST_OK;
 
@@ -339,8 +360,13 @@ int validate_event(rtl_difftest_handle *h, const rtl_difftest_event &event, cons
   unsigned destination = (last >> 7) & 31;
   if (event.write_kind == RTL_DIFFTEST_WRITE_FP ||
       (skip == RTL_DIFFTEST_SKIP_MMIO && !scalar_mmio(last, writes, destination)) ||
-      (skip == RTL_DIFFTEST_SKIP_COUNTER && !rtl_difftest_counter_read(last)))
-    return error(h, RTL_DIFFTEST_UNSUPPORTED, "skip requires a scalar integer device access or counter read");
+      (skip == RTL_DIFFTEST_SKIP_COUNTER && !rtl_difftest_counter_skippable(last)))
+    return error(h, RTL_DIFFTEST_UNSUPPORTED, "skip requires a scalar integer device access or legal counter access");
+  if (counter) {
+    if (!counter_permitted(*h->checker->proxy, last))
+      return error(h, RTL_DIFFTEST_UNSUPPORTED, "counter access denied in the current privilege mode");
+    writes = destination != 0;
+  }
   if (event.n_fused && (!writes || !mmio_address(event.instruction)))
     return error(h, RTL_DIFFTEST_UNSUPPORTED, "fused skip requires an address calculation followed by an MMIO load");
   if (event.destination != destination || (destination && event.write_kind != RTL_DIFFTEST_WRITE_INT) ||
