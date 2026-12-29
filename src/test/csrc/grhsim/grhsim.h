@@ -344,7 +344,7 @@ public:
     if (waveform && args.wave_path && !*args.wave_path)
       throw std::runtime_error("Empty GRHSIM waveform path");
     if (waveform && !GRHSIM_WAVEFORM)
-      throw std::runtime_error("Waveform not supported. Build GRHSIM with EMU_TRACE=fst");
+      throw std::runtime_error("Waveform not supported. Build GRHSIM with EMU_TRACE=1 or EMU_TRACE=fst");
     const char *coverage = nullptr;
 #if GRHSIM_COVERAGE
     if (args.dump_coverage) {
