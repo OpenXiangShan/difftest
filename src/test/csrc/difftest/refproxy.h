@@ -118,9 +118,18 @@ public:
 };
 
 /* clang-format off */
+#ifdef CONFIG_DIFFTEST_EMBEDDED
+// The pinned non-LightQS NEMU exports the two-argument regcpy.
+#define REF_PROFILE_API(f) \
+  f(ref_regcpy_raw, difftest_regcpy, void, void*, bool) \
+  f(get_pmem, get_pmem, uint8_t*, )
+#else
+#define REF_PROFILE_API(f) f(ref_regcpy, difftest_regcpy, void, void*, bool, bool)
+#endif
+
 #define REF_BASE(f)                                                           \
   f(ref_init, difftest_init, void, )                                          \
-  f(ref_regcpy, difftest_regcpy, void, void*, bool, bool)                     \
+  REF_PROFILE_API(f)                                                          \
   f(ref_csrcpy, difftest_csrcpy, void, void*, bool)                           \
   f(ref_memcpy, difftest_memcpy, void, uint64_t, void*, size_t, bool)         \
   f(ref_exec, difftest_exec, void, uint64_t)                                  \
@@ -219,6 +228,11 @@ public:
 class AbstractRefProxy {
 public:
   REF_ALL(DeclRefFunc)
+#ifdef CONFIG_DIFFTEST_EMBEDDED
+  void ref_regcpy(void *regs, bool direction, bool) {
+    ref_regcpy_raw(regs, direction);
+  }
+#endif
 
   AbstractRefProxy(int coreid, size_t ram_size, const char *env, const char *file_path);
   ~AbstractRefProxy();
@@ -227,6 +241,9 @@ protected:
   REF_OPTIONAL(DeclRefFunc)
 
 private:
+#ifdef CONFIG_DIFFTEST_EMBEDDED
+  void validate_embedded_ref();
+#endif
   void *const handler;
   void *load_handler(const char *env, const char *file_path);
   template <typename T> T load_function(const char *func_name);

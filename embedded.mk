@@ -1,4 +1,4 @@
-# Generate the scalar bundle declarations in a private Mill project.
+# Generate the RV64GCV bundle declarations in a private Mill project.
 EMBEDDED_BUILD ?= $(abspath build/embedded)
 EMBEDDED_SRC := $(abspath src/test/csrc/difftest/embedded)
 PROFILE_ROOT := $(EMBEDDED_BUILD)/profile-root

@@ -6,8 +6,10 @@
 #include <cstdio>
 #include <cstring>
 #include <deque>
+#include <dlfcn.h>
 #include <memory>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <sys/mman.h>
 
@@ -27,16 +29,50 @@ const char *spike_dasm(uint64_t) {
   return "";
 }
 
-static_assert(sizeof(ref_state_t) == 672, "scalar NEMU layout changed");
+static_assert(sizeof(ref_state_t) == 1376 && sizeof(rtl_difftest_state) == sizeof(ref_state_t),
+              "RV64GCVH NEMU layout changed");
+static_assert(sizeof(DifftestArchVecRegState) == sizeof(rtl_difftest_state::vr), "expected VLEN=128");
 static_assert(sizeof(DifftestCSRState) == sizeof(rtl_difftest_csr), "CSR profile changed");
+static_assert(sizeof(DifftestHCSRState) == sizeof(rtl_difftest_hcsr), "HCSR profile changed");
+static_assert(sizeof(DifftestVecCSRState) == 7 * sizeof(uint64_t), "VCSR profile changed");
+#define CHECK_OFFSET(field, native) static_assert(offsetof(rtl_difftest_state, field) == offsetof(ref_state_t, native))
+CHECK_OFFSET(csr, csr);
+CHECK_OFFSET(pc, pc);
+CHECK_OFFSET(hcsr, hcsr);
+CHECK_OFFSET(vr, vrf);
+CHECK_OFFSET(vstart, vcsr);
+CHECK_OFFSET(fcsr, fcsr);
+#undef CHECK_OFFSET
 static_assert(CONFIG_DIFF_COMMIT_WIDTH == 1 && NUM_CORES == 1, "embedded profile must be single lane/core");
 static_assert(CONFIG_DIFF_SBUFFER_WIDTH == 1 && sizeof(DifftestSbufferEvent::data) == 64, "expected one 64-byte line");
 static_assert(CONFIG_DIFF_STORE_WIDTH == 2, "a scalar store can span two physical words");
 
+void AbstractRefProxy::validate_embedded_ref() {
+  // A rejected library must return a C ABI error before ref_init, not abort the host.
+  std::unique_ptr<void, int (*)(void *)> guard(handler, dlclose);
+  auto size = static_cast<const uint32_t *>(dlsym(handler, "DIFFTEST_REG_SIZE"));
+  auto profile = static_cast<const uint32_t *>(dlsym(handler, "RTL_DIFFTEST_REF_PROFILE"));
+  // clang-format off
+  if (!size || *size != sizeof(ref_state_t))
+    throw std::invalid_argument("reference DIFFTEST_REG_SIZE does not match RV64GCVH");
+  if (!profile || *profile != RTL_DIFFTEST_REF_PROFILE)
+    throw std::invalid_argument("reference RTL_DIFFTEST_REF_PROFILE does not match RV64GCVH");
+#define RequireRefFunc(member, name, ...) \
+  if (!member) throw std::invalid_argument("reference missing required symbol " #name);
+  REF_ALL(RequireRefFunc)
+  RequireRefFunc(ref_set_ramsize, difftest_set_ramsize)
+  RequireRefFunc(ref_guided_exec, difftest_guided_exec)
+  RequireRefFunc(ref_non_reg_interrupt_pending, difftest_non_reg_interrupt_pending)
+  RequireRefFunc(ref_close, difftest_close)
+  RequireRefFunc(ref_status, difftest_status)
+#undef RequireRefFunc
+  guard.release();
+  // clang-format on
+}
+
 struct rtl_difftest_handle {
   std::string reference;
   std::unique_ptr<Difftest> checker;
-  bool (*store_queue_empty)() = nullptr;
   DiffTestState dut{};
   rtl_difftest_stats stats{};
   uint64_t ram_base = 0, ram_size = 0, loaded_end = 0;
@@ -44,6 +80,10 @@ struct rtl_difftest_handle {
   bool initialized = false, finished = false, failed = false, has_sequence = false;
   std::string error;
   std::deque<rtl_difftest_event> recent;
+
+  ~rtl_difftest_handle() {
+    difftest_ref_so = nullptr;
+  }
 };
 
 namespace {
@@ -55,26 +95,10 @@ const char *const csr_names[] = {"privilege_mode", "mstatus",  "sstatus", "mepc"
 void copy_state(const rtl_difftest_state &src, DiffTestRegState &dst) {
   std::copy_n(src.gpr, 32, dst.xrf.value);
   std::copy_n(src.fpr, 32, dst.frf.value);
-  dst.csr.privilegeMode = src.csr.privilege_mode;
-#define COPY_CSR(field) dst.csr.field = src.csr.field
-  COPY_CSR(mstatus);
-  COPY_CSR(sstatus);
-  COPY_CSR(mepc);
-  COPY_CSR(sepc);
-  COPY_CSR(mtval);
-  COPY_CSR(stval);
-  COPY_CSR(mtvec);
-  COPY_CSR(stvec);
-  COPY_CSR(mcause);
-  COPY_CSR(scause);
-  COPY_CSR(satp);
-  COPY_CSR(mip);
-  COPY_CSR(mie);
-  COPY_CSR(mscratch);
-  COPY_CSR(sscratch);
-  COPY_CSR(mideleg);
-  COPY_CSR(medeleg);
-#undef COPY_CSR
+  memcpy(&dst.csr, &src.csr, sizeof(dst.csr));
+  memcpy(&dst.hcsr, &src.hcsr, sizeof(dst.hcsr));
+  memcpy(dst.vrf.value, src.vr, sizeof(src.vr));
+  memcpy(&dst.vcsr, &src.vstart, sizeof(dst.vcsr));
   dst.fcsr.fcsr = src.fcsr;
 }
 
@@ -149,29 +173,26 @@ int describe_mismatch(rtl_difftest_handle *h) {
     if (dut_csr[i] != ref_csr[i])
       return mismatch(h, csr_names[i], dut_csr[i], ref_csr[i]);
   }
+  for (unsigned i = 0; i < 64; ++i) {
+    if (dut.vrf.value[i] != ref.vrf.value[i])
+      return mismatch(h, "vr[" + std::to_string(i / 2) + "][" + std::to_string(i % 2) + "]", dut.vrf.value[i],
+                      ref.vrf.value[i]);
+  }
+#define CHECK_VCSR(field)               \
+  if (dut.vcsr.field != ref.vcsr.field) \
+  return mismatch(h, #field, dut.vcsr.field, ref.vcsr.field)
+  CHECK_VCSR(vstart);
+  CHECK_VCSR(vxsat);
+  CHECK_VCSR(vxrm);
+  CHECK_VCSR(vcsr);
+  CHECK_VCSR(vl);
+  CHECK_VCSR(vtype);
+  CHECK_VCSR(vlenb);
+#undef CHECK_VCSR
   if (dut.fcsr.fcsr != ref.fcsr.fcsr)
     return mismatch(h, "fcsr", dut.fcsr.fcsr, ref.fcsr.fcsr);
+  h->checker->proxy->display(&h->dut);
   return error(h, RTL_DIFFTEST_MISMATCH, context(h, "shared checker reported a mismatch"), true);
-}
-
-std::string validate_reference(void *so) {
-  std::string result;
-  const auto size = static_cast<const uint32_t *>(dlsym(so, "DIFFTEST_REG_SIZE"));
-  const auto profile = static_cast<const uint32_t *>(dlsym(so, "RTL_DIFFTEST_REF_PROFILE"));
-  if (!size || *size != sizeof(ref_state_t))
-    result = "reference DIFFTEST_REG_SIZE does not match scalar profile (672 bytes)";
-  else if (!profile || *profile != RTL_DIFFTEST_REF_PROFILE)
-    result = "reference RTL_DIFFTEST_REF_PROFILE does not match RV64GC RTL profile";
-#define VERIFY_SYMBOL(dummy, symbol, ret, ...) \
-  if (result.empty() && !dlsym(so, #symbol))   \
-    result = "reference missing required symbol " #symbol;
-  REF_ALL(VERIFY_SYMBOL)
-#undef VERIFY_SYMBOL
-  for (const char *name: {"difftest_set_ramsize", "difftest_guided_exec", "difftest_non_reg_interrupt_pending",
-                          "difftest_close", "difftest_status"})
-    if (result.empty() && !dlsym(so, name))
-      result = std::string("reference missing required symbol ") + name;
-  return result;
 }
 
 bool scalar_mmio(uint32_t instruction, bool &writes, unsigned &destination) {
@@ -189,13 +210,6 @@ bool scalar_mmio(uint32_t instruction, bool &writes, unsigned &destination) {
   return (quadrant == 0 || quadrant == 2) && (writes || funct3 == 6 || funct3 == 7);
 }
 
-bool readonly_counter(uint32_t instruction) {
-  const unsigned csr = instruction >> 20, funct3 = (instruction >> 12) & 7;
-  const bool counter = (csr >= 0xc00 && csr <= 0xc1f) || csr == 0xb00 || (csr >= 0xb02 && csr <= 0xb1f);
-  return (instruction & 0x7f) == 0x73 && (funct3 == 2 || funct3 == 3 || funct3 == 6 || funct3 == 7) &&
-         ((instruction >> 15) & 31) == 0 && counter;
-}
-
 // The host chooses fusion patterns. Only the MMIO skip needs to establish
 // that the prefix computes an address and cannot itself access a device.
 bool mmio_address(uint32_t instruction) {
@@ -208,14 +222,15 @@ bool mmio_address(uint32_t instruction) {
 
 constexpr unsigned skip_mask = RTL_DIFFTEST_SKIP_MMIO | RTL_DIFFTEST_SKIP_COUNTER;
 
-int validate_trap(rtl_difftest_handle *h, const rtl_difftest_event &event, const rtl_difftest_csr &csr) {
+int validate_trap(rtl_difftest_handle *h, const rtl_difftest_event &event, const rtl_difftest_state &post) {
+  const auto &csr = post.csr;
   const bool interrupt = event.kind == RTL_DIFFTEST_INTERRUPT;
   const uint64_t cause = event.cause;
   if (interrupt) {
     if (cause != 1 && cause != 3 && cause != 5 && cause != 7 && cause != 9 && cause != 11)
-      return error(h, RTL_DIFFTEST_UNSUPPORTED, "interrupt outside scalar RV64GC profile");
-  } else if (cause > 15 || cause == 10 || cause == 14) {
-    return error(h, RTL_DIFFTEST_UNSUPPORTED, "exception outside scalar RV64GC profile");
+      return error(h, RTL_DIFFTEST_UNSUPPORTED, "interrupt outside RV64GCVH profile");
+  } else if (cause == 14 || (cause > 15 && cause < 20) || cause > 23) {
+    return error(h, RTL_DIFFTEST_UNSUPPORTED, "exception outside RV64GCVH profile");
   }
   if (event.flags || event.write_kind != RTL_DIFFTEST_WRITE_NONE || event.destination)
     return error(h, RTL_DIFFTEST_INVALID, "trap events cannot carry commit metadata");
@@ -225,14 +240,35 @@ int validate_trap(rtl_difftest_handle *h, const rtl_difftest_event &event, const
   const bool machine = csr.privilege_mode == 3;
   if (!machine && csr.privilege_mode != 1)
     return error(h, RTL_DIFFTEST_INVALID, "expected a machine or supervisor trap");
-  if ((machine ? csr.mcause : csr.scause) != (cause | (uint64_t(interrupt) << 63)))
+  const bool vs = post.hcsr.virt_mode;
+  const auto trap_cause = machine ? csr.mcause : vs ? post.hcsr.vscause : csr.scause;
+  const auto epc = machine ? csr.mepc : vs ? post.hcsr.vsepc : csr.sepc;
+  if (trap_cause != (cause | (uint64_t(interrupt) << 63)))
     return error(h, RTL_DIFFTEST_INVALID, "trap cause disagrees with post-state cause CSR");
-  if ((machine ? csr.mepc : csr.sepc) != event.pc)
+  if (epc != event.pc)
     return error(h, RTL_DIFFTEST_INVALID, "trap PC disagrees with post-state EPC");
   return RTL_DIFFTEST_OK;
 }
 
-int validate_event(rtl_difftest_handle *h, const rtl_difftest_event &event, const rtl_difftest_state &post) {
+// Return zero for scalar instructions, including FP loads and stores.
+unsigned vector_opcode(uint32_t inst) {
+  const unsigned opcode = inst & 0x7f;
+  if (opcode == 0x57)
+    return opcode;
+  const unsigned width = (inst >> 12) & 7;
+  return (opcode == 0x07 || opcode == 0x27) && (width == 0 || width >= 5) ? opcode : 0;
+}
+
+bool valid_store_range(const rtl_difftest_handle &h, uint64_t addr, unsigned bytes, uint64_t mask) {
+  const auto end = h.ram_base + h.ram_size;
+  if (addr % bytes || addr < h.ram_base || addr >= end)
+    return false;
+  const auto remaining = end - addr;
+  return remaining >= bytes || !(mask >> remaining);
+}
+
+int validate_event(rtl_difftest_handle *h, const rtl_difftest_event &event, const rtl_difftest_state &post,
+                   unsigned vec_op) {
   if (event.kind > RTL_DIFFTEST_INTERRUPT || event.write_kind > RTL_DIFFTEST_WRITE_FP || event.destination >= 32 ||
       event.flags & ~(skip_mask | RTL_DIFFTEST_SC_VALID | RTL_DIFFTEST_SC_SUCCESS))
     return error(h, RTL_DIFFTEST_UNSUPPORTED, "unsupported event kind, flags, or register destination");
@@ -241,34 +277,58 @@ int validate_event(rtl_difftest_handle *h, const rtl_difftest_event &event, cons
   if (event.n_fused > 1 || bool(event.n_fused) != bool(event.fused_instruction) ||
       (event.n_fused && (event.kind != RTL_DIFFTEST_COMMIT || !event.instruction)))
     return error(h, RTL_DIFFTEST_INVALID, "fusion requires a commit with exactly one additional instruction");
-  if (event.stores[1].mask && !event.stores[0].mask)
+  if (event.n_fused && (vec_op || vector_opcode(event.fused_instruction)))
+    return error(h, RTL_DIFFTEST_UNSUPPORTED, "vector instructions cannot be fused");
+
+  const auto &line = event.stores[0];
+  const bool vec_store = vec_op == 0x27;
+  const bool scalar_write = event.write_kind != RTL_DIFFTEST_WRITE_NONE || event.destination;
+  if (event.vec_writes && (!vec_op || vec_store || event.kind != RTL_DIFFTEST_COMMIT))
+    return error(h, RTL_DIFFTEST_INVALID, "invalid vector register write metadata");
+  if (scalar_write && (event.vec_writes || vec_store || line.mask))
+    return error(h, RTL_DIFFTEST_INVALID, "stores and vector register writes cannot carry scalar write metadata");
+
+  const bool zero = event.kind == RTL_DIFFTEST_COMMIT && (event.instruction & 0xfff07fff) == 0x0040200f;
+  if (line.w_line != zero || event.stores[1].w_line ||
+      (zero && (line.mask != 0xff || line.data || event.stores[1].mask)))
+    return error(h, RTL_DIFFTEST_INVALID, "cbo.zero requires one aligned whole-line zero store");
+  if (event.stores[1].mask && !line.mask)
     return error(h, RTL_DIFFTEST_INVALID, "store fragments must start at slot zero");
-  if (event.stores[0].mask) {
-    if (event.kind != RTL_DIFFTEST_COMMIT || event.flags || event.n_fused || (event.instruction & 0x7f) == 0x2f ||
-        event.write_kind != RTL_DIFFTEST_WRITE_NONE || event.destination)
+  if (line.mask) {
+    if (vec_op || event.kind != RTL_DIFFTEST_COMMIT || event.flags || event.n_fused ||
+        (event.instruction & 0x7f) == 0x2f)
       return error(h, RTL_DIFFTEST_INVALID, "store fragments require an ordinary scalar RAM store");
     for (const auto &store: event.stores) {
-      if (!store.mask)
-        continue;
-      if (store.addr % 8 || store.addr < h->ram_base || store.addr - h->ram_base >= h->ram_size)
-        return error(h, RTL_DIFFTEST_INVALID, "store address must be an aligned RAM word");
-      const auto remaining = h->ram_size - (store.addr - h->ram_base);
-      if (remaining < 8 && (store.mask >> remaining))
-        return error(h, RTL_DIFFTEST_INVALID, "store mask extends outside configured RAM");
+      if (store.mask && !valid_store_range(*h, store.addr, zero ? 64 : 8, zero ? UINT64_MAX : store.mask))
+        return error(h, RTL_DIFFTEST_INVALID, "invalid scalar store address or mask");
+    }
+  }
+  if (event.vec_store_count) {
+    // At most eight vector registers, with at least one active byte per beat.
+    constexpr auto max_beats = 8 * sizeof(rtl_difftest_state::vr[0]);
+    if (!vec_store || event.kind == RTL_DIFFTEST_INTERRUPT || !event.vec_stores || event.vec_store_count > max_beats)
+      return error(h, RTL_DIFFTEST_INVALID, "invalid vector store array");
+    // Validate the entire array before recording any part of a retryable event.
+    for (uint32_t i = 0; i < event.vec_store_count; ++i) {
+      const auto &beat = event.vec_stores[i];
+      if (!beat.mask || beat.offset >= 16 || (beat.eew != 1 && beat.eew != 2 && beat.eew != 4 && beat.eew != 8) ||
+          !valid_store_range(*h, beat.addr, 16, beat.mask))
+        return error(h, RTL_DIFFTEST_INVALID, "invalid vector store beat");
     }
   }
   if (event.kind != RTL_DIFFTEST_COMMIT)
-    return validate_trap(h, event, post.csr);
+    return validate_trap(h, event, post);
 
   const unsigned skip = event.flags & skip_mask;
   const uint32_t last = event.n_fused ? event.fused_instruction : event.instruction;
+  if ((event.n_fused && rtl_difftest_counter_access(event.instruction)) ||
+      (rtl_difftest_counter_access(last) && (event.n_fused || !rtl_difftest_counter_read(last))))
+    return error(h, RTL_DIFFTEST_UNSUPPORTED, "counter writes and fused counter accesses are unsupported");
   if (event.n_fused && ((event.flags & ~RTL_DIFFTEST_SKIP_MMIO) || event.write_kind == RTL_DIFFTEST_WRITE_FP ||
                         (event.instruction & 0x7f) == 0x2f || (last & 0x7f) == 0x2f))
     return error(h, RTL_DIFFTEST_UNSUPPORTED, "fusion does not support atomics, counter skips or FP writes");
   if (skip == skip_mask || (event.flags & RTL_DIFFTEST_SC_SUCCESS && !(event.flags & RTL_DIFFTEST_SC_VALID)))
     return error(h, RTL_DIFFTEST_INVALID, "invalid transition flag combination");
-  if ((event.instruction & 0x7f) == 0x57 || (last & 0x7f) == 0x57)
-    return error(h, RTL_DIFFTEST_UNSUPPORTED, "vector instructions are outside the scalar profile");
   const bool is_sc = (event.instruction & 0xf800007f) == 0x1800002f;
   if (is_sc != bool(event.flags & RTL_DIFFTEST_SC_VALID))
     return error(h, RTL_DIFFTEST_INVALID, "SC instructions require explicit success/failure metadata");
@@ -279,7 +339,7 @@ int validate_event(rtl_difftest_handle *h, const rtl_difftest_event &event, cons
   unsigned destination = (last >> 7) & 31;
   if (event.write_kind == RTL_DIFFTEST_WRITE_FP ||
       (skip == RTL_DIFFTEST_SKIP_MMIO && !scalar_mmio(last, writes, destination)) ||
-      (skip == RTL_DIFFTEST_SKIP_COUNTER && !readonly_counter(last)))
+      (skip == RTL_DIFFTEST_SKIP_COUNTER && !rtl_difftest_counter_read(last)))
     return error(h, RTL_DIFFTEST_UNSUPPORTED, "skip requires a scalar integer device access or counter read");
   if (event.n_fused && (!writes || !mmio_address(event.instruction)))
     return error(h, RTL_DIFFTEST_UNSUPPORTED, "fused skip requires an address calculation followed by an MMIO load");
@@ -295,7 +355,7 @@ extern "C" uint32_t rtl_difftest_get_abi_version() {
 }
 
 extern "C" const char *rtl_difftest_build_info() {
-  return "RTL DiffTest embedded ABI=3 profile=RV64GC+Zba/Zbb/Zbs-U-single-core-single-slot state=672; shared "
+  return "RTL DiffTest embedded ABI=5 profile=RV64GCVH-single-core-single-slot state=1376; shared "
          "Difftest/RefProxy/checkers";
 }
 
@@ -319,22 +379,7 @@ extern "C" int rtl_difftest_create(const rtl_difftest_config *cfg, rtl_difftest_
       return fail(RTL_DIFFTEST_INVALID, "reference library path is required");
     if (cfg->ram_base != 0x80000000ULL || !cfg->ram_size || cfg->ram_size > UINT64_MAX - cfg->ram_base)
       return fail(RTL_DIFFTEST_UNSUPPORTED, "reference requires nonempty RAM based at 0x80000000");
-    // Keep the validated REF loaded until RefProxy owns its own loader handle.
-    std::unique_ptr<void, int (*)(void *)> so(dlopen(cfg->reference_so, RTLD_NOW | RTLD_LOCAL | RTLD_DEEPBIND),
-                                              dlclose);
-    if (!so)
-      return fail(RTL_DIFFTEST_INVALID, std::string("cannot open reference: ") + dlerror());
-    auto problem = validate_reference(so.get());
-    if (!problem.empty())
-      return fail(RTL_DIFFTEST_INVALID, problem);
-    auto get_pmem = reinterpret_cast<uint8_t *(*)()>(dlsym(so.get(), "get_pmem"));
-    if (!get_pmem)
-      return fail(RTL_DIFFTEST_INVALID, "reference missing required symbol get_pmem");
     auto h = std::make_unique<rtl_difftest_handle>();
-    // Some references export a no-op difftest_store_commit when their store queue is disabled.
-    h->store_queue_empty = reinterpret_cast<bool (*)()>(dlsym(so.get(), "store_queue_empty"));
-    if (!h->store_queue_empty)
-      return fail(RTL_DIFFTEST_INVALID, "reference missing required symbol store_queue_empty");
     h->reference = cfg->reference_so;
     h->ram_base = cfg->ram_base;
     h->ram_size = cfg->ram_size;
@@ -342,26 +387,22 @@ extern "C" int rtl_difftest_create(const rtl_difftest_config *cfg, rtl_difftest_
     h->checker = std::make_unique<Difftest>(0);
     h->checker->dut = &h->dut;
     h->checker->update_nemuproxy(0, cfg->ram_size);
-    const auto memory = get_pmem();
-    if (!memory || memory == MAP_FAILED) {
-      difftest_ref_so = nullptr;
+    const auto memory = h->checker->proxy->get_pmem();
+    if (!memory || memory == MAP_FAILED)
       return fail(RTL_DIFFTEST_ERROR, "reference RAM allocation failed");
-    }
     h->checker->init_checkers();
-    if (!init_goldenmem(h->ram_size)) {
-      difftest_ref_so = nullptr;
+    if (!init_goldenmem(h->ram_size))
       return fail(RTL_DIFFTEST_ERROR, "Golden Memory allocation failed");
-    }
     active = h.release();
     *output = active;
     if (message && capacity)
       *message = '\0';
     return RTL_DIFFTEST_OK;
+  } catch (const std::invalid_argument &e) {
+    return fail(RTL_DIFFTEST_INVALID, e.what());
   } catch (const std::exception &e) {
-    difftest_ref_so = nullptr;
     return fail(RTL_DIFFTEST_ERROR, std::string("reference initialization failed: ") + e.what());
   } catch (...) {
-    difftest_ref_so = nullptr;
     return fail(RTL_DIFFTEST_ERROR, "unknown reference initialization failure");
   }
 }
@@ -408,7 +449,9 @@ extern "C" int rtl_difftest_initialize(rtl_difftest_handle *h, const rtl_difftes
   if (!initial || h->initialized || h->finished || h->failed)
     return error(h, RTL_DIFFTEST_INVALID, "initialization requires one execution-before state");
   if (initial->gpr[0] || initial->csr.privilege_mode > 3 || initial->csr.privilege_mode == 2)
-    return error(h, RTL_DIFFTEST_INVALID, "invalid x0 or scalar privilege mode");
+    return error(h, RTL_DIFFTEST_INVALID, "invalid x0 or privilege mode");
+  if (initial->vlenb != sizeof(initial->vr[0]))
+    return error(h, RTL_DIFFTEST_INVALID, "RV64GCVH profile requires vlenb=16");
   try {
     copy_state(*initial, h->dut.regs);
     h->checker->proxy->regcpy(&h->dut.regs, initial->pc);
@@ -438,11 +481,13 @@ extern "C" int rtl_difftest_step(rtl_difftest_handle *h, const rtl_difftest_even
     return error(h, RTL_DIFFTEST_INVALID, "invalid event structure size or state pointer");
   if (!h->initialized || h->finished || h->failed)
     return error(h, RTL_DIFFTEST_INVALID, "step requires an initialized, unfinished, nonfailed checker");
-  if (int status = validate_event(h, *event, *post))
+  const auto vec_op = vector_opcode(event->instruction);
+  if (int status = validate_event(h, *event, *post, vec_op))
     return status;
   const unsigned skip = event->flags & skip_mask;
   try {
     h->recent.push_back(*event);
+    h->recent.back().vec_stores = nullptr; // Caller owns the beat array.
     h->next_pc = post->pc;
     if (h->recent.size() > 16)
       h->recent.pop_front();
@@ -456,6 +501,20 @@ extern "C" int rtl_difftest_step(rtl_difftest_handle *h, const rtl_difftest_even
     h->dut.trap.cycleCnt = event->cycle;
     h->dut.trap.pc = event->pc;
     h->dut.trap.instrCnt = h->stats.commits;
+    for (uint32_t i = 0; i < event->vec_store_count; ++i) {
+      const auto &beat = event->vec_stores[i];
+      DifftestStoreEvent probe{};
+      probe.valid = probe.vecNeedSplit = 1;
+      probe.pc = event->pc;
+      probe.addr = beat.addr;
+      probe.data = beat.data;
+      probe.highData = beat.high_data;
+      probe.mask = beat.mask;
+      probe.eew = beat.eew;
+      probe.offset = beat.offset;
+      if (h->checker->record_store(probe) != DiffTestChecker::STATE_OK)
+        return error(h, RTL_DIFFTEST_ERROR, context(h, "vector StoreRecorder failed"), true);
+    }
     if (event->kind == RTL_DIFFTEST_COMMIT) {
       auto &commit = h->dut.commit[0];
       commit.valid = 1;
@@ -468,8 +527,11 @@ extern "C" int rtl_difftest_step(rtl_difftest_handle *h, const rtl_difftest_even
       commit.skip = skip != 0;
       commit.rfwen = event->write_kind == RTL_DIFFTEST_WRITE_INT;
       commit.fpwen = event->write_kind == RTL_DIFFTEST_WRITE_FP;
-      commit.wdest = event->destination;
-      commit.isStore = event->stores[0].mask != 0;
+      commit.vecwen = (event->vec_writes & ~1u) != 0;
+      commit.v0wen = event->vec_writes & 1;
+      commit.wdest = event->vec_writes ? (instruction >> 7) & 31 : event->destination;
+      commit.isLoad = vec_op == 0x07;
+      commit.isStore = event->stores[0].mask || vec_op == 0x27;
       // Keep the two translations separate for a store crossing a page boundary.
       for (unsigned i = 0; i < CONFIG_DIFF_STORE_WIDTH && event->stores[i].mask; ++i) {
         const auto &store = event->stores[i];
@@ -479,6 +541,7 @@ extern "C" int rtl_difftest_step(rtl_difftest_handle *h, const rtl_difftest_even
         probe.addr = store.addr;
         probe.data = store.data;
         probe.mask = store.mask;
+        probe.wLine = store.w_line;
       }
       h->dut.lrsc.valid = bool(event->flags & RTL_DIFFTEST_SC_VALID);
       h->dut.lrsc.success = bool(event->flags & RTL_DIFFTEST_SC_SUCCESS);
@@ -489,8 +552,11 @@ extern "C" int rtl_difftest_step(rtl_difftest_handle *h, const rtl_difftest_even
       arch.exceptionInst = event->instruction;
       if (event->kind == RTL_DIFFTEST_EXCEPTION)
         arch.exception = event->cause;
-      else
+      else {
         arch.interrupt = event->cause;
+        arch.irToVS = post->hcsr.virt_mode;
+        arch.irToHS = !arch.irToVS && post->csr.privilege_mode == 1;
+      }
     }
     const int result = h->checker->step();
     if (result == DiffTestChecker::STATE_ERROR && h->checker->get_store_mismatch().dut.valid)
@@ -500,10 +566,6 @@ extern "C" int rtl_difftest_step(rtl_difftest_handle *h, const rtl_difftest_even
     if (result != DiffTestChecker::STATE_OK)
       return error(h, RTL_DIFFTEST_ERROR,
                    context(h, "shared checker returned runtime status " + std::to_string(result)), true);
-    // StoreChecker drains DUT probes. A remaining REF word means a missing
-    // DUT store or fragment, even if this is the final checked instruction.
-    if (!h->store_queue_empty())
-      return mismatch(h, "Store.present", 0, 1);
     if (post->pc != h->checker->proxy->state.pc)
       return mismatch(h, "next_pc", post->pc, h->checker->proxy->state.pc);
     if (h->checker->proxy->get_status() != 0)
@@ -518,7 +580,7 @@ extern "C" int rtl_difftest_step(rtl_difftest_handle *h, const rtl_difftest_even
       ++h->stats.mmio_skips;
     if (skip == RTL_DIFFTEST_SKIP_COUNTER)
       ++h->stats.counter_skips;
-    if (event->stores[0].mask)
+    if (event->kind == RTL_DIFFTEST_COMMIT && (event->stores[0].mask || event->vec_store_count))
       ++h->stats.stores;
     return RTL_DIFFTEST_OK;
   } catch (const std::exception &e) {
@@ -575,6 +637,5 @@ extern "C" void rtl_difftest_destroy(rtl_difftest_handle *h) {
     active = nullptr;
     delete h;
     goldenmem_finish();
-    difftest_ref_so = nullptr;
   }
 }

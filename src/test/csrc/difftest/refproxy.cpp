@@ -20,6 +20,9 @@
 #include <iostream>
 #include <unistd.h>
 #include <vector>
+#ifdef CONFIG_DIFFTEST_EMBEDDED
+#include <stdexcept>
+#endif
 
 uint8_t *ref_golden_mem = NULL;
 const char *difftest_ref_so = NULL;
@@ -62,8 +65,13 @@ AbstractRefProxy::AbstractRefProxy(int coreid, size_t ram_size, const char *env,
 #define CheckRefFunc(this_func, ref_func, ret, ...) check_and_assert(this_func);
 
   REF_ALL(LoadRefFunc)
+#ifdef CONFIG_DIFFTEST_EMBEDDED
+  REF_OPTIONAL(LoadRefFunc)
+  validate_embedded_ref();
+#else
   REF_ALL(CheckRefFunc)
   REF_OPTIONAL(LoadRefFunc)
+#endif
 
   if (NUM_CORES > 1) {
     check_and_assert(ref_set_mhartid);
@@ -104,6 +112,12 @@ void *AbstractRefProxy::load_handler(const char *env, const char *file_path) {
   return nullptr;
 #endif
 
+#ifdef CONFIG_DIFFTEST_EMBEDDED
+  void *so = dlopen(difftest_ref_so, RTLD_NOW | RTLD_LOCAL | RTLD_DEEPBIND);
+  if (!so)
+    throw std::invalid_argument(std::string("cannot open reference: ") + dlerror());
+  return so;
+#else
   bool use_given_diff = true;
 
   if (difftest_ref_so == NULL) {
@@ -138,6 +152,7 @@ void *AbstractRefProxy::load_handler(const char *env, const char *file_path) {
   }
 
   return so_handler;
+#endif
 }
 
 template <typename T> T AbstractRefProxy::load_function(const char *func_name) {

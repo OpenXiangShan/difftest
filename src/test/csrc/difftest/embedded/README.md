@@ -3,7 +3,7 @@
 gem5 decodes and executes instructions and supplies architectural transitions.
 The library converts each transition into existing DiffTest probes.
 `Difftest` runs the instruction, store, trap, LR/SC and external interrupt checkers.
-`RefProxy` drives NEMU and compares the resulting scalar state.
+`RefProxy` drives NEMU and compares the resulting scalar, hypervisor and vector state.
 
 ## Build
 
@@ -17,15 +17,15 @@ nm -D --defined-only build/embedded/librtl_difftest_embed.so
 ```
 
 The private Mill project in `build/embedded/profile-root` generates the C++
-state from [the scalar profile](profile.json). No RTL simulator is required.
+state from [the RV64GCVH profile](profile.json). No RTL simulator is required.
 
 ## Use the C ABI
 
 Include [rtl_difftest.h](rtl_difftest.h). All functions use the
 `rtl_difftest_` prefix. Zero-initialize the configuration and each event.
 
-1. Check `get_abi_version()` against `RTL_DIFFTEST_ABI_VERSION` (v3).
-   Rebuild both the host and library because the event and statistics grew.
+1. Check `get_abi_version()` against `RTL_DIFFTEST_ABI_VERSION` (v5).
+   Rebuild the host, library and REF together. The state is 1,376 bytes and the event is 128 bytes on x86-64.
    `build_info()` describes the compiled profile.
 2. Set `abi_version`, `struct_size = sizeof(config)`, `reference_so` to the
    REF path below, `ram_base = 0x80000000` and a nonzero byte count in
@@ -43,6 +43,30 @@ Check every status. On failure, read the creation buffer or copy
 `last_error(handle)` before destroying the handle. Invalid event metadata
 can be corrected before the REF advances. A mismatch or execution error
 ends the run. Mismatch diagnostics include up to 16 recent transitions.
+
+### Hypervisor state
+
+Supply all 17 fields of `rtl_difftest_hcsr` in the order of the generated
+`DiffHCSRState`. Use separate HS and VS banks even when `virt_mode` is set.
+The S fields always describe the host bank. Supply architecturally visible
+CSR values. The normal reset path starts with zero `hideleg`. The pinned
+NEMU does not restore its internal delegation register on import of nonzero
+`hideleg`. Initialization rejects a detected mismatch. Guest entry via
+`mret`, banked CSR accesses and VS ECALL are covered by tests.
+
+### Vector state and retirement
+
+Use VLEN=128 and supply all 32 vector registers on every transition, including
+scalar commits and traps. Each `vr[i]` holds the low and high 64-bit halves in
+that order. Supply `vstart`, `vxsat`, `vxrm`, `vcsr`, `vl`, `vtype` and
+`vlenb` (16). The native checker compares the full register file, including
+inactive and tail lanes. Both sides must agree on agnostic values.
+
+Retire a vector instruction once after its last micro-op. Aggregate architectural
+destinations in `vec_writes` (bit 0 for v0). Use the usual scalar write metadata
+for a scalar result such as the destination of `vsetvli`. Vector instructions
+cannot use fusion or skips. A fault-only-first load that shortens VL without
+taking a trap is one ordinary commit.
 
 ### Fused commits
 
@@ -66,12 +90,31 @@ merging and supply them to `step` at retirement. Fill `stores[2]` in access
 order starting at slot zero. Each slot describes an 8-byte aligned physical
 word. Mask bit `i` selects the byte at `addr + i` in bits `8*i + 7:8*i` of
 `data`. Use each fragment's own translation when crossing a page. Leave unused
-slots zero. MMIO, SC, AMO, fused commits, traps and skips carry no fragments.
+slots zero. MMIO, SC, AMO, fused commits, traps and skips carry no scalar fragments.
 
-`StoreRecorder` and `StoreChecker` compare the fragments with NEMU during the
-same step. The REF queue must then be empty, even on the last instruction.
-A later overwrite cannot hide a mismatch. A split store adds one to
-`stats.stores`.
+For `cbo.zero`, use only slot zero, with the translated 64-byte aligned
+line address, `w_line = 1`, `mask = 0xff` and zero data. The native
+`StoreRecorder` expands the whole line. Leave `w_line` zero otherwise.
+
+For RVV stores, leave `stores` zero and supply `vec_store_count` ordered
+`vec_stores` entries (up to 128). The caller owns the array until `step` returns.
+Each entry describes a 16-byte aligned physical region. Mask bit i selects
+byte i of the little-endian `data` and `high_data` pair. Set `eew` to the
+data width in bytes (1, 2, 4 or 8), using SEW for indexed stores. Set `offset`
+to the low four bits of the original access address, including for a split
+access. Send only active bytes and use each page's actual translation.
+The native `StoreRecorder` splits these probes into elements and then at
+8-byte boundaries. An exception can carry earlier completed store probes from
+the faulting vector instruction. Leave `vec_writes` zero on traps.
+
+`StoreRecorder` queues the supplied fragments. On each instruction commit,
+the native `StoreChecker` compares queued fragments with NEMU in FIFO order.
+Fragments received on an exception wait for the next commit. A missing probe
+can cause a mismatch on a later store or go undetected at the end of a run.
+
+A retired store with at least one active byte adds one to `stats.stores`
+regardless of the number of probes. Fully masked stores, zero-length stores
+and completed fragments of a faulting instruction add zero.
 
 Between `initialize` and `finish`, call `sbuffer` once per successful line
 write completion. Supply a 64-byte aligned physical address, 64 bytes of
@@ -85,9 +128,12 @@ The checker does not independently verify merging or cache refills.
 
 One active handle per process, one core and one commit slot. Serialize all
 calls. The host owns signals, scheduling, instruction selection and device
-classification. The scalar profile compares GPRs, FPRs, CSRs, FCSR and PC.
-Vector and hypervisor state, checkpoint restore, load-data checks, cache
-refill checks and TLB checks are outside this interface.
+classification. The profile compares GPRs, FPRs, CSRs, HCSRs, FCSR, the vector
+registers and CSRs, and PC. A host can load a GCB memory image and check its
+embedded restorer from the first instruction. The library does not parse
+checkpoints. Full hypervisor checkpoint restore, complex guest faults,
+hypervisor interrupt delegation, vector MMIO, independent load-data checks,
+cache refill checks and TLB checks are outside this interface.
 
 - Mark every SC with `RTL_DIFFTEST_SC_VALID` and set
   `RTL_DIFFTEST_SC_SUCCESS` only on success.
@@ -99,73 +145,22 @@ refill checks and TLB checks are outside this interface.
 
 ## Build the matching NEMU reference
 
-Use Bash on x86-64 Linux with Git, GNU Make, GCC/G++ (C++17), Flex, Bison,
-and the zlib and zstd development headers. This builds a private copy in a
-fresh directory. Both Make invocations disable NEMU's automatic commit hook.
+Use the gem5 checkout paired with this adapter. From the parent directory
+of both repositories, provide a NEMU checkout with the Git objects pinned
+in `gem5/util/nemu_ref/lock.json` and its resource dependencies.
 
-```bash
-ref_dir=$(mktemp -d)
-(
-  set -eu
-  cd "$ref_dir"
-  checkout_ref_source() {
-    git init -q "$1"
-    git -C "$1" fetch -q --depth=1 "https://github.com/$2.git" "$3"
-    git -C "$1" checkout -q --detach FETCH_HEAD
-  }
-  checkout_ref_source . OpenXiangShan/NEMU d30fff1ece9e0480146caf504660a0239b994eef
-  checkout_ref_source resource/softfloat/repo ucb-bar/berkeley-softfloat-3 b51ef8f3201669b2288104c28546fc72532a1ea4
-  checkout_ref_source resource/gcpt_restore OpenXiangShan/LibCheckpointAlpha c5c2fef74133fb2b8ef8642633f60e0996493f29
-  checkout_ref_source resource/LibCheckpoint OpenXiangShan/LibCheckpoint 2115c400af664ba06c57114db39a777ee7e5f1d0
-  checkout_ref_source resource/nanopb nanopb/nanopb 5b070b65ae53f72c5e9b5050519933bcd4cc0eff
-
-  export NEMU_HOME="$PWD"
-  cfg=configs/rtl-embedded_defconfig
-  cp configs/riscv64-gem5-ref_defconfig "$cfg"
-  for key in RVV RVH DIFFTEST_CHECK_VCSR DIFFTEST_CHECK_SDTRIG DIFFTEST_REF_FOR_GEM5 \
-      RV_AME MULTICORE_DIFF ENABLE_MEM_DEDUP RV_SMRNMI RV_SMDBLTRP RV_SSDBLTRP \
-      MDT_INIT CC_LTO STORE_LOG RV_SV39; do
-    sed -i -E "/^(# )?CONFIG_${key}(=| )/d" "$cfg"
-    echo "# CONFIG_${key} is not set" >> "$cfg"
-  done
-  for pair in DIFFTEST_CHECK_FCSR=y REF_STATUS=y MSIZE=0x200000000 RV_SV48=y \
-      RV_SMSTATEEN=y RV_ZACAS=y RV_ZFA=y TVAL_EX_II=y; do
-    sed -i -E "/^(# )?CONFIG_${pair%%=*}(=| )/d" "$cfg"
-    echo "CONFIG_$pair" >> "$cfg"
-  done
-  cat > src/isa/riscv64/difftest/embedded_profile.c <<'EOF'
-#include <isa.h>
-#include <stddef.h>
-#include <memory/paddr.h>
-#include <sys/mman.h>
-#if defined(CONFIG_RVV) || defined(CONFIG_RVH) || defined(CONFIG_DIFFTEST_REF_FOR_GEM5)
-#error "Scalar RTL synchronization required"
-#endif
-_Static_assert(offsetof(riscv64_CPU_state, difftest_state_end) -
-               offsetof(riscv64_CPU_state, gpr) == 672, "Scalar reference layout");
-const unsigned RTL_DIFFTEST_REF_PROFILE = 0x52564743u;
-#if !defined(CONFIG_RV_SV48) || !defined(CONFIG_RV_SMSTATEEN)
-#error "GCB requires Sv48 and Smstateen"
-#endif
-const unsigned RTL_DIFFTEST_REF_GCB_CAPABLE = 1u;
-#if !defined(CONFIG_USE_MMAP) || defined(CONFIG_ENABLE_MEM_DEDUP)
-#error "Reference must own its mmap RAM"
-#endif
-void difftest_close(void) {
-  uint8_t *memory = get_pmem();
-  if (memory && memory != MAP_FAILED) munmap(memory, MEMORY_SIZE);
-  set_pmem(true, NULL);
-}
-EOF
-  make git_commit= rtl-embedded_defconfig
-  make git_commit= -j4
-)
-export RTL_DIFFTEST_REF="$ref_dir/build/riscv64-nemu-interpreter-so"
+```sh
+python3 gem5/util/nemu_ref/build.py --variant rtl --source /path/to/NEMU \
+    --output /tmp/nemu-hv --jobs 4
+export RTL_DIFFTEST_REF=/tmp/nemu-hv/rtl/riscv64-nemu-interpreter-so
 ```
 
-The profile marker identifies scalar RTL synchronization semantics. The GCB
-marker advertises Sv48 and Smstateen to callers. The runtime checks the RAM
-mapping through `get_pmem` at creation and polls `difftest_status` after each
-step. Store checking requires both `difftest_store_commit` and
-`store_queue_empty`. The `difftest_close` hook releases RAM before unloading.
-Rebuild older references that lack any of these symbols.
+Choose a fresh output directory for each build. The explicit RTL variant
+inherits gem5's single-hart normal configuration. It keeps H, V, VCSR and
+FCSR, uses the RTL SC-failure protocol, enables REF status and permits
+misaligned vector accesses on a DUT that traps misaligned scalars.
+It retains the private-memory cleanup hook and pairing marker
+`RTL_DIFFTEST_REF_PROFILE = 0x48565631`. The loader checks that marker,
+`DIFFTEST_REG_SIZE` and required entry points before initializing NEMU.
+The pinned non-LightQS REF exports a two-argument `difftest_regcpy`.
+A legacy library of the same size has different LR/SC semantics.

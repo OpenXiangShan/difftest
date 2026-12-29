@@ -187,6 +187,13 @@ public:
 #endif
 
 #if defined(CONFIG_DIFFTEST_EMBEDDED) && defined(CONFIG_DIFFTEST_STOREEVENT)
+  // An architectural RVV store may produce more beats than there are
+  // physical store slots. Record each beat before the single REF step.
+  int record_store(DifftestStoreEvent &probe) {
+    StoreRecorder recorder([&probe]() -> DifftestStoreEvent & { return probe; }, state, proxy);
+    return recorder.step();
+  }
+
   const StoreChecker::Mismatch &get_store_mismatch() const {
     return store_checker->mismatch;
   }
