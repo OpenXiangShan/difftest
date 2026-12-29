@@ -28,7 +28,9 @@ static r_s2xlate do_s2xlate(Hgatp *hgatp, uint64_t gpaddr) {
   uint64_t pg_base = hgatp->ppn << 12;
   r_s2xlate r_s2;
   if (hgatp->mode == 0) {
-    r_s2.pte.ppn = gpaddr >> 12;
+    r_s2.pte.val = 0;
+    r_s2.pte.v = 1;
+    r_s2.pte.ppn = gpaddr >> PAGE_SHIFT;
     r_s2.level = 0;
     return r_s2;
   }
@@ -47,6 +49,25 @@ static r_s2xlate do_s2xlate(Hgatp *hgatp, uint64_t gpaddr) {
 }
 
 #ifdef CONFIG_DIFFTEST_L1TLBEVENT
+static inline bool is_legal_napot(const PTE &pte, uint8_t level) {
+  return pte.v && (pte.r || (!pte.w && pte.x)) && level == 0 && pte.n && (pte.ppn & 0xf) == 0x8;
+}
+
+static inline uint64_t compose_ppn(const PTE &pte, uint8_t level, uint64_t input_pn) {
+  if (!pte.v) {
+    return pte.ppn;
+  }
+  if (level > 0) {
+    uint64_t ppn_mask = (1ull << (level * 9)) - 1;
+    return (pte.ppn & ~ppn_mask) | (input_pn & ppn_mask);
+  }
+  if (is_legal_napot(pte, level)) {
+    constexpr uint64_t napot_mask = (1ull << (NAPOTSHFT - PAGE_SHIFT)) - 1;
+    return (pte.ppn & ~napot_mask) | (input_pn & napot_mask);
+  }
+  return pte.ppn;
+}
+
 bool L1TLBChecker::get_valid(const DifftestL1TLBEvent &probe) {
   return probe.valid;
 }
@@ -60,7 +81,7 @@ int L1TLBChecker::check(const DifftestL1TLBEvent &probe) {
   uint64_t paddr;
   uint8_t difftest_level;
   r_s2xlate r_s2;
-  bool isNapot = false;
+  uint64_t expected_ppn = 0;
 
   Satp *satp = (Satp *)&probe.satp;
   Vsatp *vsatp = (Vsatp *)&probe.vsatp;
@@ -75,17 +96,14 @@ int L1TLBChecker::check(const DifftestL1TLBEvent &probe) {
     r_s2 = do_s2xlate(hgatp, probe.vpn << 12);
     pte = r_s2.pte;
     difftest_level = r_s2.level;
+    expected_ppn = compose_ppn(pte, difftest_level, probe.vpn);
   } else {
     for (difftest_level = max_level; difftest_level >= 0; difftest_level--) {
       paddr = pg_base + VPNi(probe.vpn, difftest_level) * sizeof(uint64_t);
       if (hasAllStage) {
         r_s2 = do_s2xlate(hgatp, paddr);
-        uint64_t pg_mask = ((1ull << VPNiSHFT(r_s2.level)) - 1);
-        if (r_s2.level == 0 && r_s2.pte.n) {
-          pg_mask = ((1ull << NAPOTSHFT) - 1);
-        }
-        pg_base = (r_s2.pte.ppn << 12 & ~pg_mask) | (paddr & pg_mask & ~PAGE_MASK);
-        paddr = pg_base | (paddr & PAGE_MASK);
+        uint64_t s2_ppn = compose_ppn(r_s2.pte, r_s2.level, paddr >> PAGE_SHIFT);
+        paddr = (s2_ppn << PAGE_SHIFT) | (paddr & PAGE_MASK);
       }
       read_goldenmem(paddr, &pte.val, 8);
       pg_base = pte.ppn << 12;
@@ -93,36 +111,20 @@ int L1TLBChecker::check(const DifftestL1TLBEvent &probe) {
         break;
       }
     }
-    if (difftest_level > 0 && pte.v) {
-      uint64_t pg_mask = ((1ull << VPNiSHFT(difftest_level)) - 1);
-      pg_base = (pte.ppn << 12 & ~pg_mask) | (probe.vpn << 12 & pg_mask & ~PAGE_MASK);
-    } else if (difftest_level == 0 && pte.n) {
-      isNapot = true;
-      uint64_t pg_mask = ((1ull << NAPOTSHFT) - 1);
-      pg_base = (pte.ppn << 12 & ~pg_mask) | (probe.vpn << 12 & pg_mask & ~PAGE_MASK);
-    }
+    expected_ppn = compose_ppn(pte, difftest_level, probe.vpn);
     if (hasAllStage && pte.v) {
-      r_s2 = do_s2xlate(hgatp, pg_base);
+      uint64_t gpn = expected_ppn;
+      r_s2 = do_s2xlate(hgatp, gpn << PAGE_SHIFT);
       pte = r_s2.pte;
       difftest_level = r_s2.level;
-      if (difftest_level == 0 && pte.n) {
-        isNapot = true;
-      }
+      expected_ppn = compose_ppn(pte, difftest_level, gpn);
     }
   }
 
-  uint64_t ppn = probe.ppn;
-  if (isNapot) {
-    ppn = probe.ppn >> 4 << 4;
-    pte.difftest_ppn = pte.difftest_ppn >> 4 << 4;
-  } else {
-    ppn = probe.ppn >> difftest_level * 9 << difftest_level * 9;
-  }
-
-  if (pte.difftest_ppn != ppn) {
+  if (expected_ppn != probe.ppn) {
     Info("Warning: l1tlb resp test of core %d failed! vpn = 0x%lx\n", state->coreid, probe.vpn);
     Info("  DUT probe signals:\n");
-    Info("    vpn = 0x%lx, ppn = 0x%lx (aligned = 0x%lx)\n", probe.vpn, probe.ppn, ppn);
+    Info("    vpn = 0x%lx, ppn = 0x%lx\n", probe.vpn, probe.ppn);
     Info("    satp  = 0x%016lx (mode=%d, asid=0x%x, ppn=0x%lx)\n", probe.satp, satp->mode, satp->asid, satp->ppn);
     Info("    vsatp = 0x%016lx (mode=%d, asid=0x%x, ppn=0x%lx)\n", probe.vsatp, vsatp->mode, vsatp->asid, vsatp->ppn);
     Info("    hgatp = 0x%016lx (mode=%d, vmid=0x%x, ppn=0x%lx)\n", probe.hgatp, hgatp->mode, hgatp->asid, hgatp->ppn);
@@ -134,9 +136,11 @@ int L1TLBChecker::check(const DifftestL1TLBEvent &probe) {
     Info("  REF walk result:\n");
     Info("    pte.val = 0x%016lx (v=%d, r=%d, w=%d, x=%d, u=%d, g=%d, a=%d, d=%d)\n", pte.val, pte.v, pte.r, pte.w,
          pte.x, pte.u, pte.g, pte.a, pte.d);
-    Info("    ppn = 0x%lx, perm = 0x%02x, level = %d, pf = %d, pbmt = %d, napot = %d\n", pte.difftest_ppn,
-         pte.difftest_perm, difftest_level, !pte.difftest_v, pte.pbmt, (int)isNapot);
-    Info("  Mismatch: REF ppn 0x%lx != DUT ppn 0x%lx (diff = 0x%lx)\n", pte.difftest_ppn, ppn, pte.difftest_ppn ^ ppn);
+    Info("    ppn = 0x%lx (pte.ppn = 0x%lx), perm = 0x%02x, level = %d, pf = %d, pbmt = %d, napot = %d\n", expected_ppn,
+         pte.difftest_ppn, pte.difftest_perm, difftest_level, !pte.difftest_v, pte.pbmt,
+         (int)is_legal_napot(pte, difftest_level));
+    Info("  Mismatch: REF ppn 0x%lx != DUT ppn 0x%lx (diff = 0x%lx)\n", expected_ppn, probe.ppn,
+         expected_ppn ^ probe.ppn);
   }
 
   return STATE_OK;
