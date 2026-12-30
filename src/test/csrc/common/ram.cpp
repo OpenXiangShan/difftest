@@ -502,7 +502,7 @@ uint64_t memory_response(bool isWrite) {
   return 0;
 }
 
-bool memory_request(uint64_t address, uint32_t id, bool isWrite) {
+static bool dram_request(uint64_t address, uint32_t id, bool isWrite, bool rlp, uint8_t qos) {
   if (dram == NULL)
     return false;
   if (dram->will_accept(address, isWrite)) {
@@ -512,11 +512,26 @@ bool memory_request(uint64_t address, uint32_t id, bool isWrite) {
     req->is_write = isWrite;
     meta->id = id;
     req->meta = meta;
-    dram->add_request(req);
-    return true;
+#ifdef XS_COSIM_RLP
+    req->rlp = rlp;
+    req->qos = qos;
+#endif
+    if (dram->add_request(req)) return true;
+    delete meta;
+    delete req;
   }
   return false;
 }
+
+bool memory_request(uint64_t address, uint32_t id, bool isWrite) {
+  return dram_request(address, id, isWrite, false, 0);
+}
+
+#ifdef XS_COSIM_RLP
+bool memory_request_qos(uint64_t address, uint32_t id, bool isWrite, uint8_t qos) {
+  return dram_request(address, id, isWrite, true, qos);
+}
+#endif
 
 #endif
 

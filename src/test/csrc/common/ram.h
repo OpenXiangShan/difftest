@@ -176,6 +176,7 @@ extern "C" bool memory_request(uint64_t address, uint32_t id, bool isWrite);
 
 #ifdef WITH_DRAMSIM3
 
+extern "C" bool memory_request_qos(uint64_t address, uint32_t id, bool isWrite, uint8_t qos);
 void dramsim3_init(const char *config_file, const char *out_dir);
 void dramsim3_step();
 void dramsim3_finish();
