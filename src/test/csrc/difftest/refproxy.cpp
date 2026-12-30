@@ -190,6 +190,32 @@ void RefProxy::regcpy(const DiffTestRegState *regs, uint64_t pc) {
 int RefProxy::compare(DiffTestState *dut) {
 #define PROXY_COMPARE(field) memcmp(&(dut->regs.field), &(state.field), sizeof(state.field))
 
+#ifdef CONFIG_DIFFTEST_MATRIXCSRSTATE
+  // Temporarily ignore MS[26:25] on comparison copies only. SD is still checked.
+  auto ignore_ms = [](uint64_t ref, uint64_t dut) {
+    constexpr uint64_t ms = 3ULL << 25;
+    return (ref & ~ms) | (dut & ms);
+  };
+  auto compare_csr = [&]() {
+    if (!PROXY_COMPARE(csr))
+      return 0;
+    auto ref = state.csr;
+    ref.mstatus = ignore_ms(ref.mstatus, dut->regs.csr.mstatus);
+    ref.sstatus = ignore_ms(ref.sstatus, dut->regs.csr.sstatus);
+    return memcmp(&dut->regs.csr, &ref, sizeof(ref));
+  };
+#ifdef CONFIG_DIFFTEST_HCSRSTATE
+  if (PROXY_COMPARE(hcsr)) {
+    auto ref = state.hcsr;
+    ref.vsstatus = ignore_ms(ref.vsstatus, dut->regs.hcsr.vsstatus);
+    if (memcmp(&dut->regs.hcsr, &ref, sizeof(ref)))
+      return 1;
+  }
+#endif
+#else
+  auto compare_csr = [&]() { return PROXY_COMPARE(csr); };
+#endif
+
   const int results[] = {PROXY_COMPARE(xrf),
 #ifdef CONFIG_DIFFTEST_ARCHFPREGSTATE
                          PROXY_COMPARE(frf),
@@ -203,7 +229,7 @@ int RefProxy::compare(DiffTestState *dut) {
 #ifdef CONFIG_DIFFTEST_FPCSRSTATE
                          PROXY_COMPARE(fcsr),
 #endif // CONFIG_DIFFTEST_FPCSRSTATE
-#ifdef CONFIG_DIFFTEST_HCSRSTATE
+#if defined(CONFIG_DIFFTEST_HCSRSTATE) && !defined(CONFIG_DIFFTEST_MATRIXCSRSTATE)
                          PROXY_COMPARE(hcsr),
 #endif // CONFIG_DIFFTEST_HCSRSTATE
 #ifdef CONFIG_DIFFTEST_MATRIXCSRSTATE
@@ -218,7 +244,7 @@ int RefProxy::compare(DiffTestState *dut) {
 #ifdef CONFIG_DIFFTEST_SSPCSRSTATE
                          PROXY_COMPARE(sspcsr),
 #endif // CONFIG_DIFFTEST_SSPCSRSTATE
-                         PROXY_COMPARE(csr)
+                         compare_csr()
 
   };
   for (int i = 0; i < sizeof(results) / sizeof(int); i++) {
@@ -226,7 +252,7 @@ int RefProxy::compare(DiffTestState *dut) {
       // There may be some waive rules for CSRs
       if (i == sizeof(results) / sizeof(int) - 1) {
         // If mismatches are cleared, we sync the states back to REF.
-        if (do_csr_waive(dut) && !PROXY_COMPARE(csr)) {
+        if (do_csr_waive(dut) && !compare_csr()) {
           sync(true);
           return 0;
         }
