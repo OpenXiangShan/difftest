@@ -101,6 +101,7 @@ ifdef PGO_WORKLOAD
 	@printf '\n[c++] Building emu with PGO...\n' >> $(TIMELOG)
 	@date -R | tee -a $(TIMELOG)
 	$(TIME_CMD) $(MAKE) pgo-build \
+		PGO_THREADS=1 \
 		PGO_CLEAN_OBJ=gsim-clean-obj \
 		PGO_BUILD_TARGET=gsim-build-emu \
 		PGO_TARGET=$(GSIM_EMU_TARGET) \

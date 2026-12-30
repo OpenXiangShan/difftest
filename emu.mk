@@ -42,6 +42,8 @@ EMU_TRACE_ALL ?=
 
 # multi-threading RTL-simulation
 EMU_THREADS ?= 0
+# pgo run needs at least 1 thread
+PGO_THREADS := $(or $(filter-out 0,$(EMU_THREADS)),1)
 ifneq ($(EMU_THREADS),0)
 EMU_CXXFLAGS += -DEMU_THREAD=$(EMU_THREADS)
 endif
