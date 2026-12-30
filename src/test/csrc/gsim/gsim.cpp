@@ -14,12 +14,28 @@
 ***************************************************************************************/
 
 #include "simulator.h"
+#include <cstdio>
+#include <cstdlib>
 
 #if defined(ENABLE_CHISEL_DB) && __has_include("perfCCT.h")
 #include "perfCCT.h"
 #endif
 
-GsimSim::GsimSim() : dut(new SSimTop) {
+static SSimTop *create_gsim_model() {
+#ifdef GSIM_MT_MODEL
+  static_assert(SSimTop::kMtWorkerCount == EMU_THREAD, "GSIM worker count must match EMU_THREAD");
+  char threads[16];
+  std::snprintf(threads, sizeof(threads), "%d", EMU_THREAD);
+  setenv("GSIM_THREADS", threads, 0);
+  setenv("GSIM_MT_EXECUTOR", "dense", 0);
+  setenv("GSIM_MT_CPU_AFFINITY", "auto", 0);
+  std::fprintf(stderr, "[gsim-mt] generated workers=%d, GSIM_THREADS=%s, executor=%s\n",
+               SSimTop::kMtWorkerCount, std::getenv("GSIM_THREADS"), std::getenv("GSIM_MT_EXECUTOR"));
+#endif
+  return new SSimTop;
+}
+
+GsimSim::GsimSim() : dut(create_gsim_model()) {
 #ifdef GSIM_HAS_ASSERT_HANDLER
   dut->register_assert(xs_assert_v2);
 #endif
