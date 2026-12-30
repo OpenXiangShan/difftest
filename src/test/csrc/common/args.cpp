@@ -18,6 +18,9 @@
 #include "ram.h"
 #include "remote_bitbang.h"
 #include "splitview.h"
+#if defined(FPGA_HOST) && defined(FPGA_SIM)
+#include "xdma_sim.h"
+#endif
 #if defined(CONFIG_DIFFTEST_AMUCTRLEVENT) && !defined(CONFIG_NO_DIFFTEST) && !defined(CONFIG_DIFFTEST_MMA_CUDA)
 #include "mma/backend/client/mma_backend_connection.h"
 #endif
@@ -46,6 +49,9 @@ enum {
 #ifdef FPGA_HOST
   OPT_NO_LINK,
   OPT_XDMA_BATCH_READ,
+#ifdef FPGA_SIM
+  OPT_XDMA_SIM_ID,
+#endif
   OPT_ILA_SIZE,
   OPT_TAKE_CPT,
 #endif
@@ -167,6 +173,9 @@ static inline void print_help(const char *file) {
 #ifdef FPGA_HOST
   printf("      --no-link              disable DiffTest transport (implies --no-diff)\n");
   printf("      --xdma-batch-read      enable C2H batch reads for local single-channel XDMA with a packet pool\n");
+#ifdef FPGA_SIM
+  printf("      --xdma-sim-id=ID       shared memory ID matching simv +xdma_sim_id=ID\n");
+#endif
   printf("      --take-cpt=SPEC        FORK checkpoints: [instr:|cycle:](N|-N[,-N]...) (default: instr, K/M/B)\n");
   printf("      --ila-size=N           maximum DUT cycles ahead of SLOW, 0 disables (default)\n");
 #endif
@@ -258,6 +267,9 @@ CommonArgs parse_args(int argc, const char *argv[]) {
 #ifdef FPGA_HOST
     { "no-link",           0, NULL, OPT_NO_LINK },
     { "xdma-batch-read",   0, NULL, OPT_XDMA_BATCH_READ },
+#ifdef FPGA_SIM
+    { "xdma-sim-id",       1, NULL, OPT_XDMA_SIM_ID },
+#endif
     { "ila-size",          1, NULL, OPT_ILA_SIZE },
     { "take-cpt",          1, NULL, OPT_TAKE_CPT },
 #endif
@@ -454,6 +466,9 @@ CommonArgs parse_args(int argc, const char *argv[]) {
         continue;
       }
       case OPT_XDMA_BATCH_READ: args.xdma_batch_read = true; continue;
+#ifdef FPGA_SIM
+      case OPT_XDMA_SIM_ID: xdma_sim_set_id(optarg); continue;
+#endif
       case OPT_NO_LINK:
         args.enable_link = false;
         args.enable_diff = false;

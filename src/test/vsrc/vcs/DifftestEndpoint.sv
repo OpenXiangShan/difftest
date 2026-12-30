@@ -63,6 +63,10 @@ import "DPI-C" function void set_max_instrs(longint mc);
 import "DPI-C" function longint get_stuck_limit();
 import "DPI-C" function void set_overwrite_nbytes(longint len);
 import "DPI-C" function void set_ram_size(string size);
+`ifdef FPGA_SIM
+import "DPI-C" function void xdma_sim_set_id(string id);
+string xdma_sim_id;
+`endif // FPGA_SIM
 import "DPI-C" function void set_overwrite_autoset();
 import "DPI-C" function void set_warmup_instr(longint instrs);
 import "DPI-C" function void set_ref_trace();
@@ -158,6 +162,11 @@ initial begin
     $value$plusargs("ram_size=%s", ram_size);
     set_ram_size(ram_size);
   end
+`ifdef FPGA_SIM
+  if ($value$plusargs("xdma_sim_id=%s", xdma_sim_id)) begin
+    xdma_sim_set_id(xdma_sim_id);
+  end
+`endif // FPGA_SIM
   // auto set gcpt used size
   if ($test$plusargs("overwrite_autoset")) begin
     set_overwrite_autoset();

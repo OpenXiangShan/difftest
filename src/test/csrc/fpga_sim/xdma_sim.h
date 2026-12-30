@@ -18,6 +18,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+extern "C" void xdma_sim_set_id(const char *id);
 void xdma_sim_open(int channel, bool is_host);
 void xdma_sim_close(int channel);
 void xdma_sim_axilite_open(bool is_host);

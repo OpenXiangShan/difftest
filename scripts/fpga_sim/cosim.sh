@@ -9,6 +9,7 @@ RAM_SIZE=""
 SEED=""
 RANDOM_MEM=0
 CPU_AXI_DELAY=0
+XDMA_SIM_ID=""
 SPLITVIEW="${SPLITVIEW:-0}"
 SPLITVIEW_LOG="${SPLITVIEW_LOG:-}"
 
@@ -37,6 +38,9 @@ for arg in "$@"; do
       ;;
     CPU_AXI_DELAY=*)
       CPU_AXI_DELAY="${arg#CPU_AXI_DELAY=}"
+      ;;
+    XDMA_SIM_ID=*)
+      XDMA_SIM_ID="${arg#XDMA_SIM_ID=}"
       ;;
     SPLITVIEW=*)
       SPLITVIEW="${arg#SPLITVIEW=}"
@@ -105,6 +109,10 @@ if [[ "${SPLITVIEW}" -eq 1 ]]; then
 fi
 
 SIMV_ARGS=(+e=0 +no-diff)
+if [[ -n "${XDMA_SIM_ID}" ]]; then
+  HOST_ARGS+=(--xdma-sim-id="${XDMA_SIM_ID}")
+  SIMV_ARGS+=(+xdma_sim_id="${XDMA_SIM_ID}")
+fi
 if [[ -n "${FLASH}" ]]; then
   SIMV_ARGS+=(+flash="${FLASH}")
 fi

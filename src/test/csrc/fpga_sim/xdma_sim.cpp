@@ -33,6 +33,17 @@
 #define BUFFER_SIZE        65536
 #define WORKLOAD_PATH_SIZE 4096
 
+static std::string xdma_sim_prefix;
+
+// Both processes set the ID before opening any of the shared memory channels.
+extern "C" void xdma_sim_set_id(const char *id) {
+  if (strchr(id, '/')) {
+    fprintf(stderr, "XDMA_SIM: session ID cannot contain '/'\n");
+    exit(EXIT_FAILURE);
+  }
+  xdma_sim_prefix = *id ? std::string(id) + "_" : "";
+}
+
 template <typename T> class xdma_shm_device {
 private:
   int shm_fd = -1;
@@ -46,6 +57,7 @@ protected:
 public:
   xdma_shm_device(const char *path, size_t size, bool _is_host, const char *desc)
       : shm_path(path), shm_size(size), is_host(_is_host) {
+    shm_path.insert(1, xdma_sim_prefix);
     shm_fd = shm_open(shm_path.c_str(), O_CREAT | O_RDWR, 0666);
     if (shm_fd == -1) {
       fprintf(stderr, "XDMA_SIM: Failed to open %s shared memory %s\n", desc, shm_path.c_str());
