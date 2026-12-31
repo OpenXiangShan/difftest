@@ -144,7 +144,7 @@ always #1 clock <= ~clock;
 wire sim_clock;
 
 `ifdef FPGA_SIM
-  wire difftest_pcie_clock;
+  wire difftest_host_clock;
   wire c2h_axi_tlast;
   wire c2h_axi_tready;
   wire c2h_axi_tvalid;
@@ -178,13 +178,13 @@ wire sim_clock;
   wire        host_ctrl_enable_squash;
   wire [7:0]  host_ctrl_squash_max_fused;
 
-  assign difftest_pcie_clock = clock;
+  assign difftest_host_clock = clock;
 xdma_clock xclk(
-  .clock(difftest_pcie_clock),
+  .clock(difftest_host_clock),
   .clock_out(sim_clock)
 );
 xdma_wrapper xdma(
-  .pcie_clock(difftest_pcie_clock),
+  .pcie_clock(difftest_host_clock),
   .axilite_clock(sim_clock),
   .reset(reset),
   .axi_c2h_tdata(c2h_axi_tdata),
@@ -234,7 +234,7 @@ SimTop sim(
   .clock(core_clock),
   .reset(reset),
 `ifdef FPGA_SIM
-  .difftest_pcie_clock(difftest_pcie_clock),
+  .difftest_host_clock(difftest_host_clock),
   .difftest_ref_reset(reset),
   .difftest_hostCtrl_reset(host_ctrl_reset),
   .difftest_hostCtrl_diffEnable(host_ctrl_diff_enable),

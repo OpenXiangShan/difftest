@@ -140,7 +140,7 @@ class H2CAXIs2Mem(
   )
 
   val io = IO(new Bundle {
-    val pcie_clock = Input(Clock())
+    val hostClock = Input(Clock())
     val enable = Input(Bool())
     val sizeMB = Input(UInt(32.W))
     val axis = Flipped(new AXI4Stream(axisWidth))
@@ -157,11 +157,11 @@ class H2CAXIs2Mem(
   private val beatBytes = dataWidth / 8
 
   private val fifo = Module(new AsyncClockFIFO(new AXI4StreamBundle(axisWidth), fifoDepth))
-  private val enableSync = withClockAndReset(io.pcie_clock, reset) {
+  private val enableSync = withClockAndReset(io.hostClock, reset) {
     RegNext(RegNext(io.enable, false.B), false.B)
   }
 
-  fifo.io.enqClock := io.pcie_clock
+  fifo.io.enqClock := io.hostClock
   fifo.io.enq.valid := io.axis.valid && enableSync
   fifo.io.enq.bits := io.axis.bits
   io.axis.ready := fifo.io.enq.ready && enableSync
@@ -297,8 +297,8 @@ class DifftestMemCtrl(
 
   val io = IO(new Bundle {
     val ctrl = Flipped(new XDMAMemCtrlIO)
-    val cpu_clock = Input(Clock())
-    val pcie_clock = Input(Clock())
+    val cpuClock = Input(Clock())
+    val hostClock = Input(Clock())
     val h2c = Flipped(new AXI4Stream(hostAxisWidth))
     val cpu = Flipped(new AXI4Bundle(addrWidth, dataWidth, idWidth, userWidth))
     val mem = new AXI4Bundle(addrWidth, dataWidth, idWidth, userWidth)
@@ -329,14 +329,14 @@ class DifftestMemCtrl(
   private val memInitAxi = Wire(new AXI4Bundle(addrWidth, dataWidth, idWidth, userWidth))
   private val h2c = Module(new H2CAXIs2Mem(hostAxisWidth, addrWidth, dataWidth, idWidth, userWidth, baseAddr))
   private val cpuDelayConfig = Module(new StableUIntCDC(32))
-  cpuDelayConfig.io.destinationClock := io.cpu_clock
+  cpuDelayConfig.io.destinationClock := io.cpuClock
   cpuDelayConfig.io.in := io.ctrl.cpuAXIDelay
   // The CPU clock can be gated independently, so delay state must follow the AXI channel clock.
-  private val cpuDelay = withClockAndReset(io.cpu_clock, reset) {
+  private val cpuDelay = withClockAndReset(io.cpuClock, reset) {
     Module(new AXI4DynamicDelayer(axiType))
   }
 
-  h2c.io.pcie_clock := io.pcie_clock
+  h2c.io.hostClock := io.hostClock
   h2c.io.enable := io.ctrl.memH2C
   h2c.io.sizeMB := io.ctrl.h2cSizeMB
   h2c.io.axis <> io.h2c
@@ -346,7 +346,7 @@ class DifftestMemCtrl(
   cpuDelay.io.in.w <> io.cpu.w
   cpuDelay.io.in.ar <> io.cpu.ar
   // Keep mode gating and CPU response arbitration off the same ready/valid path.
-  withClockAndReset(io.cpu_clock, reset) {
+  withClockAndReset(io.cpuClock, reset) {
     io.cpu.r <> Queue(cpuDelay.io.in.r, entries = 2, pipe = false, flow = false)
     io.cpu.b <> Queue(cpuDelay.io.in.b, entries = 2, pipe = false, flow = false)
   }

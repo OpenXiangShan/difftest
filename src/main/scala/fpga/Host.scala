@@ -1,6 +1,6 @@
 /***************************************************************************************
- * Copyright (c) 2020-2025 Institute of Computing Technology, Chinese Academy of Sciences
- * Copyright (c) 2025 Beijing Institute of Open Source Chip
+ * Copyright (c) 2020-2027 Institute of Computing Technology, Chinese Academy of Sciences
+ * Copyright (c) 2025-2027 Beijing Institute of Open Source Chip (BOSC)
  *
  * DiffTest is licensed under Mulan PSL v2.
  * You can use this software according to the terms and conditions of the Mulan PSL v2.
@@ -17,9 +17,11 @@
 package difftest.fpga
 
 import chisel3._
+import chisel3.experimental.{noPrefix, prefix}
 import chisel3.util._
-import difftest.common.AXI4Stream
-import difftest.gateway.FpgaDiffIO
+import difftest.DifftestMemIO
+import difftest.common.{AXI4Bundle, AXI4LiteBundle, AXI4Stream}
+import difftest.gateway.{FpgaDiffIO, Gateway, GatewayResult}
 import difftest.util.PipelineConnect
 
 class Difftest2AXIs(
@@ -29,8 +31,7 @@ class Difftest2AXIs(
 ) extends Module {
   require(idle_timeout_cycles > 0, "transport idle timeout must be positive")
   val io = IO(new Bundle {
-    val pcie_clock = Input(Clock()) // Read clock
-    val reset = Input(Bool())
+    val hostClock = Input(Clock()) // Read clock
     val difftest = Flipped(new FpgaDiffIO(difftest_width))
     val axis = new AXI4Stream(axis_width)
   })
@@ -44,7 +45,7 @@ class Difftest2AXIs(
   require(payload_pad_width >= 8, "transport idle drain needs one outer padding byte")
 
   // Read clock domain
-  withClock(io.pcie_clock) {
+  withClock(io.hostClock) {
     val fifo = Module(new AsyncClockFIFO(UInt(difftest_width.W), fifo_depth, axis_width))
     fifo.io.enqClock := clock
     fifo.io.enq <> io.difftest
@@ -125,17 +126,88 @@ class HostEndpoint(
   val io = IO(new Bundle {
     val difftest = Flipped(new FpgaDiffIO(diffWidth))
     val to_host_axis = new AXI4Stream(axisWidth)
-    val pcie_clock = Input(Clock())
+    val hostClock = Input(Clock())
   })
 
   // Instantiate the converter module
   val diff2axis = Module(new Difftest2AXIs(diffWidth, axisWidth))
 
-  // Connect clock and reset signals
-  diff2axis.io.pcie_clock := io.pcie_clock
-  diff2axis.io.reset := reset
+  // Connect clock signals
+  diff2axis.io.hostClock := io.hostClock
   PipelineConnect(io.difftest, diff2axis.io.difftest, diff2axis.io.difftest.fire)
 
-  // AXI-Stream output domain (PCIe clock)
+  // AXI-Stream output domain (host clock)
   io.to_host_axis <> diff2axis.io.axis
+}
+
+/** Shared FPGA DiffTest host bridge (`XDMAConfigBar`, `HostEndpoint`, optional `DifftestMemCtrl`). */
+object DifftestFpgaHost {
+  def connect(
+    gateway: GatewayResult,
+    refClock: Clock,
+    refReset: Bool,
+    cpuClock: Clock,
+    hostClock: Clock,
+    toHostAxis: AXI4Stream,
+    fromHostAxis: AXI4Stream,
+    cfgAxilite: AXI4LiteBundle,
+    cpuMemIO: Option[DifftestMemIO],
+    memBaseAddr: BigInt = 0x80000000L,
+    toHostEnable: Bool = true.B,
+    onMemOut: AXI4Bundle => Unit,
+  ): XDMAHostCtrlIO = noPrefix {
+    prefix("difftest") {
+      val fpgaIO = gateway.fpgaIO.getOrElse(
+        throw new IllegalArgumentException("DifftestFpgaHost requires FPGA DiffTest config ('F')")
+      )
+      val cfgResetReq = WireInit(false.B)
+      val cfgReset = withClockAndReset(refClock, refReset) {
+        val cnt = RegInit(0.U(4.W))
+        when(cfgResetReq && cnt === 0.U) {
+          cnt := 10.U
+        }.elsewhen(cnt =/= 0.U) {
+          cnt := cnt - 1.U
+        }
+        cnt =/= 0.U
+      }
+      withClockAndReset(refClock, refReset || cfgReset) {
+        val cfg = Module(new XDMAConfigBar)
+        cfgResetReq := cfg.io.cfgReset
+        val hostCtrl = cfg.io.hostCtrl
+        val host = Module(new HostEndpoint(fpgaIO.bits.getWidth, Gateway.hostAxisWidth))
+
+        host.io.difftest.valid := fpgaIO.valid && hostCtrl.diffEnable
+        host.io.difftest.bits := fpgaIO.bits
+        fpgaIO.ready := Mux(hostCtrl.diffEnable, host.io.difftest.ready, true.B)
+        host.io.hostClock := hostClock
+        toHostAxis.valid := host.io.to_host_axis.valid && toHostEnable
+        toHostAxis.bits := host.io.to_host_axis.bits
+        host.io.to_host_axis.ready := toHostAxis.ready && toHostEnable
+        cfg.io.axilite <> cfgAxilite
+
+        gateway.fpgaSquashEnable.foreach(_ := hostCtrl.enableSquash)
+        gateway.fpgaSquashMaxFused.foreach(_ := hostCtrl.squashMaxFused)
+        gateway.fpgaIlaBase.foreach(_ := cfg.io.ilaBase)
+        gateway.fpgaIlaSize.foreach(_ := Mux(hostCtrl.diffEnable, cfg.io.ilaSize, 0.U))
+
+        cfg.io.memCtrl.memStatus := 0.U
+        fromHostAxis.ready := false.B
+        cpuMemIO.foreach { case DifftestMemIO(cpuRecord, memRecord) =>
+          val memCtrl = Module(
+            new DifftestMemCtrl(AXI4Bundle.typeOf(cpuRecord), Gateway.hostAxisWidth, baseAddr = memBaseAddr)
+          )
+          memCtrl.io.ctrl <> cfg.io.memCtrl
+          memCtrl.io.cpuClock := cpuClock
+          memCtrl.io.hostClock := hostClock
+          memCtrl.io.h2c <> fromHostAxis
+          AXI4Bundle.connectRecord(memCtrl.io.cpu, cpuRecord)
+          memRecord match {
+            case Some(record) => AXI4Bundle.connectRecord(record, memCtrl.io.mem)
+            case None         => onMemOut(memCtrl.io.mem)
+          }
+        }
+        hostCtrl
+      }
+    }
+  }
 }

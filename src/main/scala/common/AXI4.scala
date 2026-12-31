@@ -1,5 +1,5 @@
 /***************************************************************************************
- * Copyright (c) 2026 Beijing Institute of Open Source Chip
+ * Copyright (c) 2026-2027 Beijing Institute of Open Source Chip (BOSC)
  *
  * DiffTest is licensed under Mulan PSL v2.
  * You can use this software according to the terms and conditions of the Mulan PSL v2.
@@ -75,17 +75,40 @@ object AXI4Bundle {
   def connectRecord(dst: Record, src: Record): Unit =
     AXI4RecordView(dst).connectFrom(AXI4RecordView(src))
 
+  private def zeroOf(field: Data): Unit =
+    field := (if (field.getWidth == 0) 0.U(0.W) else 0.U).asTypeOf(field)
+
+  def tieOffSlave(slave: Record): Unit = {
+    val view = AXI4RecordView(slave)
+    Seq(view.aw, view.w, view.ar).foreach { ch =>
+      ch.valid := false.B
+      ch.bits.values.foreach(zeroOf)
+    }
+    view.b.ready := false.B
+    view.r.ready := false.B
+  }
+
+  def tieOffMaster(master: Record): Unit = {
+    val view = AXI4RecordView(master)
+    Seq(view.aw, view.w, view.ar).foreach(_.ready := false.B)
+    Seq(view.b, view.r).foreach { ch =>
+      ch.valid := false.B
+      ch.bits.values.foreach(zeroOf)
+    }
+  }
+
   def connectFields(dst: Data, src: Data): Unit = {
     (dst, src) match {
       case (dstRecord: Record, srcRecord: Record) =>
         dstRecord.elements.foreach { case (name, dstField) =>
           srcRecord.elements.get(name) match {
             case Some(srcField) => connectFields(dstField, srcField)
-            case None           => dstField := 0.U.asTypeOf(dstField)
+            case None           => zeroOf(dstField)
           }
         }
       case _ =>
-        dst := src.asUInt.asTypeOf(dst)
+        if (dst.getWidth == 0 || src.getWidth == 0) zeroOf(dst)
+        else dst := src.asUInt.asTypeOf(dst)
     }
   }
 
@@ -161,7 +184,7 @@ object AXI4Bundle {
     dst.bits.foreach { case (name, dstField) =>
       src.bits.get(name) match {
         case Some(srcField) => connectFields(dstField, srcField)
-        case None           => dstField := 0.U.asTypeOf(dstField)
+        case None           => zeroOf(dstField)
       }
     }
     src.ready := dst.ready

@@ -36,6 +36,9 @@ import difftest.common.AXI4LiteBundle
   *   - 0x28: HOST_IO_MEM_H2C
   *   - 0x2c: HOST_IO_H2C_SIZE_MB
   *   - 0x30: HOST_IO_CPU_AXI_DELAY
+  *   - 0x34: HOST_IO_ILA_BASE_LO
+  *   - 0x38: HOST_IO_ILA_BASE_HI
+  *   - 0x3c: HOST_IO_ILA_SIZE
   */
 class XDMAHostCtrlIO extends Bundle {
   val reset = Bool()

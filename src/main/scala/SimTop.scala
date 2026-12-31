@@ -1,6 +1,6 @@
 /***************************************************************************************
- * Copyright (c) 2020-2025 Institute of Computing Technology, Chinese Academy of Sciences
- * Copyright (c) 2025 Beijing Institute of Open Source Chip
+ * Copyright (c) 2020-2027 Institute of Computing Technology, Chinese Academy of Sciences
+ * Copyright (c) 2025-2027 Beijing Institute of Open Source Chip (BOSC)
  *
  * DiffTest is licensed under Mulan PSL v2.
  * You can use this software according to the terms and conditions of the Mulan PSL v2.
@@ -20,16 +20,8 @@ import chisel3._
 import chisel3.experimental.prefix
 import chisel3.experimental.dataview._
 import chisel3.reflect.DataMirror
-import difftest.common.{
-  AXI4Bundle,
-  AXI4LiteBundle,
-  AXI4Stream,
-  DifftestWiring,
-  VerilogAXI4LiteRecord,
-  VerilogAXI4Record,
-  VerilogAXI4StreamRecord,
-}
-import difftest.fpga.{DifftestMemCtrl, HostEndpoint, XDMAConfigBar, XDMAHostCtrlIO}
+import difftest.common._
+import difftest.fpga.{DifftestFpgaHost, XDMAHostCtrlIO}
 import difftest.gateway.Gateway
 
 class DifftestTopIO extends Bundle {
@@ -71,8 +63,21 @@ class UARTIO extends Bundle {
 
 case class DifftestMemIO(cpu: Record, mem: Option[Record] = None)
 
+case class DifftestJTAGIO(tck: Clock, tms: Bool, tdi: Bool, tdoData: Bool, tdoDriven: Bool, reset: Reset)
+
+case class DifftestFpgaIO(
+  peri: Option[Record] = None,
+  dma: Option[Record] = None,
+  extIntrs: Option[UInt] = None,
+  rtcClock: Option[Clock] = None,
+  jtag: Option[DifftestJTAGIO] = None,
+  memBaseAddr: BigInt = 0x80000000L,
+  tieOff: () => Unit = () => {},
+)
+
 trait HasDiffTestInterfaces extends ImplicitClock with ImplicitReset { this: RawModule =>
   def cpuName: Option[String] = None
+  private[difftest] def resolvedCpuName: String = cpuName.getOrElse(getClass.getName.split("\\.").last)
 
   private[difftest] def dutClock = implicitClock
   private[difftest] def dutReset = implicitReset
@@ -108,6 +113,7 @@ trait HasDiffTestInterfaces extends ImplicitClock with ImplicitReset { this: Raw
 
   def connectTopIOs(difftest: DifftestTopIO): Unit = {}
   def difftestMemIO: Option[DifftestMemIO] = None
+  def difftestFpgaIO: Option[DifftestFpgaIO] = None
 }
 
 // Top-level module for DiffTest simulation. Will be created by DifftestModule.top
@@ -116,7 +122,7 @@ class SimTop[T <: RawModule with HasDiffTestInterfaces](cpuGen: => T, modPrefix:
   val cpu = Module(cpuGen)
   cpu.dutClock := clock
 
-  val cpuName = cpu.cpuName.getOrElse(cpu.getClass.getName.split("\\.").last)
+  val cpuName = cpu.resolvedCpuName
   val fpgaHostReset = WireInit(false.B)
   val fpgaDiffEnable = WireInit(true.B)
   val gateway = withReset(reset.asBool || fpgaHostReset) {
@@ -143,68 +149,30 @@ class SimTop[T <: RawModule with HasDiffTestInterfaces](cpuGen: => T, modPrefix:
     gateway.refClock.foreach(_ := ref_clock.get)
 
     // IO: difftest_fpga_*
-    gateway.fpgaIO.foreach { fpgaIO =>
+    gateway.fpgaIO.foreach { _ =>
       val ref_reset = IO(Input(Bool()))
-      val cfgResetReq = WireInit(false.B)
-      val cfgReset = withClockAndReset(ref_clock.get, ref_reset) {
-        val cnt = RegInit(0.U(4.W))
-        when(cfgResetReq && cnt === 0.U) {
-          cnt := 10.U
-        }.elsewhen(cnt =/= 0.U) {
-          cnt := cnt - 1.U
-        }
-        cnt =/= 0.U
-      }
-      withClockAndReset(ref_clock.get, ref_reset || cfgReset) {
-        val cfg = Module(new XDMAConfigBar)
-        cfgResetReq := cfg.io.cfgReset
-        val ctrl = cfg.io.hostCtrl
-        val host = Module(new HostEndpoint(fpgaIO.bits.getWidth, Gateway.hostAxisWidth))
-
-        host.io.difftest.valid := fpgaIO.valid && ctrl.diffEnable
-        host.io.difftest.bits := fpgaIO.bits
-        fpgaIO.ready := Mux(ctrl.diffEnable, host.io.difftest.ready, true.B)
-        val pcie_clock = IO(Input(Clock()))
-        host.io.pcie_clock := pcie_clock
-
-        val toHost = host.io.to_host_axis
-        val to_host_axis = IO(VerilogAXI4StreamRecord.typeOf(toHost))
-        to_host_axis.viewAs[AXI4Stream] <> toHost
-
-        val from_host_axis = IO(Flipped(new VerilogAXI4StreamRecord(Gateway.hostAxisWidth)))
-
-        val cfg_axilite = IO(Flipped(new VerilogAXI4LiteRecord(32, 32)))
-        cfg.io.axilite <> cfg_axilite.viewAs[AXI4LiteBundle]
-
-        val hostCtrl = IO(Output(new XDMAHostCtrlIO))
-        hostCtrl := ctrl
-        fpgaHostReset := ctrl.reset
-        fpgaDiffEnable := ctrl.diffEnable
-        gateway.fpgaSquashEnable.foreach(_ := ctrl.enableSquash)
-        gateway.fpgaSquashMaxFused.foreach(_ := ctrl.squashMaxFused)
-        gateway.fpgaIlaBase.foreach(_ := cfg.io.ilaBase)
-        gateway.fpgaIlaSize.foreach(_ := Mux(ctrl.diffEnable, cfg.io.ilaSize, 0.U))
-
-        cfg.io.memCtrl.memStatus := 0.U
-        from_host_axis.viewAs[AXI4Stream].ready := false.B
-        cpu.difftestMemIO.foreach { case DifftestMemIO(cpuRecord, memRecord) =>
-          val cpuAxi = Wire(AXI4Bundle.typeOf(cpuRecord))
-          AXI4Bundle.connectRecord(cpuAxi, cpuRecord)
-          val memCtrl = Module(new DifftestMemCtrl(cpuAxi.cloneType, Gateway.hostAxisWidth, baseAddr = 0x80000000L))
-          memCtrl.io.ctrl <> cfg.io.memCtrl
-          memCtrl.io.cpu_clock := clock
-          memCtrl.io.pcie_clock := pcie_clock
-          memCtrl.io.h2c <> from_host_axis.viewAs[AXI4Stream]
-          memCtrl.io.cpu <> cpuAxi
-          memRecord match {
-            case Some(record) =>
-              AXI4Bundle.connectRecord(record, memCtrl.io.mem)
-            case None =>
-              val mem = IO(VerilogAXI4Record.typeOf(cpuAxi))
-              mem.viewAs[AXI4Bundle] <> memCtrl.io.mem
-          }
-        }
-      }
+      val host_clock = IO(Input(Clock()))
+      val to_host_axis = IO(new VerilogAXI4StreamRecord(Gateway.hostAxisWidth))
+      val from_host_axis = IO(Flipped(new VerilogAXI4StreamRecord(Gateway.hostAxisWidth)))
+      val cfg_axilite = IO(Flipped(new VerilogAXI4LiteRecord(32, 32)))
+      val hostCtrl = IO(Output(new XDMAHostCtrlIO))
+      hostCtrl := DifftestFpgaHost.connect(
+        gateway = gateway,
+        refClock = ref_clock.get,
+        refReset = ref_reset,
+        cpuClock = clock,
+        hostClock = host_clock,
+        toHostAxis = to_host_axis.viewAs[AXI4Stream],
+        fromHostAxis = from_host_axis.viewAs[AXI4Stream],
+        cfgAxilite = cfg_axilite.viewAs[AXI4LiteBundle],
+        cpuMemIO = cpu.difftestMemIO,
+        onMemOut = memOut => {
+          val mem = IO(VerilogAXI4Record.typeOf(memOut))
+          mem.viewAs[AXI4Bundle] <> memOut
+        },
+      )
+      fpgaHostReset := hostCtrl.reset
+      fpgaDiffEnable := hostCtrl.diffEnable
     }
 
     gateway.clockEnable.foreach { clockEnable =>
