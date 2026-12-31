@@ -395,6 +395,8 @@ class NonRegInterruptPendingEvent extends DifftestBaseBundle with HasValid {
   val platformIRPVstip = Bool()
   val fromAIAMeip = Bool()
   val fromAIASeip = Bool()
+  val meipPlatSel = Bool()
+  val seipPlatSel = Bool()
   val localCounterOverflowInterruptReq = Bool()
 }
 
