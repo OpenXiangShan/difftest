@@ -135,6 +135,11 @@ int main(int argc, const char *argv[]) {
 #ifdef USE_SERIAL_PORT
   serial_port->start();
 #endif
+#if defined(CONFIG_DIFFTEST_FORK_REF) && !defined(FPGA_SIM)
+  if (checkpoint_history_enabled()) {
+    signals_enable_sigterm();
+  }
+#endif
   xdma_device->start(args.enable_link); // Trigger stop by fpga_nstep
   fpga_finish();
   if (signal_num != 0) {
@@ -388,11 +393,11 @@ void fpga_finish() {
   }
 #endif // FPGA_SIM
   printf("difftest releases the fpga device and exits\n");
-  common_splitview_finish();
 #ifdef USE_SERIAL_PORT
   serial_port->stop();
   delete serial_port;
 #endif // USE_SERIAL_PORT
+  common_splitview_finish();
 
   common_finish();
 

@@ -15,15 +15,13 @@
 ***************************************************************************************/
 
 #include "common.h"
+#include "signals.h"
 #include "splitview.h"
 #include <limits.h>
 #include <locale.h>
-#include <signal.h>
 #include <time.h>
-#include <unistd.h>
 
 int assert_count = 0;
-int signal_num = 0;
 const char *emu_path = NULL;
 static bool common_initialized = false;
 static bool common_finished = false;
@@ -42,17 +40,6 @@ void xs_assert_v2(const char *filename, long long line) {
     printf("Assertion failed at %s:%lld.\n", filename, line);
     assert_count++;
   }
-}
-
-void sig_handler(int signo) {
-  static const char msg[] = "[common] SIGINT captured\n";
-  write(STDERR_FILENO, msg, sizeof(msg) - 1);
-  if (signal_num != 0) {
-    common_splitview_force_cleanup();
-    _exit(128 + signo);
-  }
-  common_splitview_request_finish();
-  signal_num = signo;
 }
 
 static struct timeval boot = {};
@@ -120,15 +107,11 @@ void common_init_without_assertion(const char *program_name) {
   // enable thousands separator for printf()
   common_set_locale();
 
-  // set up SIGINT handler
-  if (signal(SIGINT, sig_handler) == SIG_ERR) {
-    Info("\ncan't catch SIGINT\n");
-  }
+  assert_count = -1;
+  signals_init();
 
   gettimeofday(&boot, NULL);
 
-  assert_count = -1;
-  signal_num = 0;
   common_initialized = true;
   common_finished = false;
 }

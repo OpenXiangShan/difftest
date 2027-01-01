@@ -16,7 +16,6 @@
 
 #include "difftest.h"
 #ifdef CONFIG_DIFFTEST_FORK_REF
-#include "fork_ref/checkpoint_history.h"
 #include "fork_ref/fork_ref.h"
 #endif
 #include "common.h"
@@ -26,10 +25,8 @@
 #include "goldenmem.h"
 #include "ram.h"
 #include "reftrace/refdrive_trace.h"
+#include "signals.h"
 #include "spikedasm.h"
-#include "splitview.h"
-#include <csignal>
-#include <cstdlib>
 #if defined(CONFIG_DIFFTEST_SQUASH) && !defined(CONFIG_DIFFTEST_FPGA)
 #include "svdpi.h"
 #endif // CONFIG_DIFFTEST_SQUASH && !CONFIG_DIFFTEST_FPGA
@@ -41,48 +38,6 @@
 #endif // CONFIG_DIFFTEST_QUERY
 
 Difftest **difftest = NULL;
-static volatile sig_atomic_t difftest_signal_handling = 0;
-
-static void difftest_signal_handler(int signo) {
-#ifdef CONFIG_DIFFTEST_FORK_REF
-  if (difftest_ref_fork_is_child())
-    _Exit(128 + signo);
-  const bool graceful = signo == SIGINT || (signo == SIGTERM && checkpoint_history_enabled());
-#else
-  const bool graceful = signo == SIGINT;
-#endif
-  if (!graceful) {
-    common_splitview_force_cleanup();
-    if (difftest != NULL) {
-      difftest_finish();
-    }
-    std::signal(signo, SIG_DFL);
-    raise(signo);
-    return;
-  }
-
-  if (difftest_signal_handling) {
-    common_splitview_force_cleanup();
-    _Exit(128 + signo);
-  }
-  difftest_signal_handling = 1;
-  common_splitview_request_finish();
-  signal_num = signo;
-}
-
-static void difftest_register_exit_handlers() {
-  struct sigaction sigint_action {};
-  sigint_action.sa_handler = difftest_signal_handler;
-  sigemptyset(&sigint_action.sa_mask);
-  sigaction(SIGINT, &sigint_action, nullptr);
-  // GRHSIM handles SIGTERM between evaluations in the emulator loop.
-#ifndef GRHSIM
-  std::signal(SIGTERM, difftest_signal_handler);
-#endif
-  std::signal(SIGABRT, difftest_signal_handler);
-  std::signal(SIGSEGV, difftest_signal_handler);
-  std::signal(SIGBUS, difftest_signal_handler);
-}
 
 int difftest_init(bool enabled, size_t ramsize) {
 #ifdef CONFIG_DIFFTEST_PERFCNT
@@ -108,7 +63,11 @@ int difftest_init(bool enabled, size_t ramsize) {
       difftest[i]->init_checkers();
     }
   }
-  difftest_register_exit_handlers();
+#ifdef CONFIG_DIFFTEST_FORK_REF
+  signals_register_exit(difftest_ref_fork_is_child);
+#else
+  signals_register_exit();
+#endif
   return 0;
 }
 
@@ -199,6 +158,10 @@ void difftest_trace_write(int step) {
 }
 
 void difftest_finish(bool report_perfcnt) {
+  if (difftest == NULL) {
+    return;
+  }
+
   difftest_refdrive_trace_finish();
 #ifdef CONFIG_DIFFTEST_CHECKER_PERF
   Stopwatch::print_stats(CHECKERS);
