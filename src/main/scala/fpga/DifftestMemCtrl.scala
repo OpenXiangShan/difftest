@@ -293,7 +293,12 @@ class DifftestMemCtrl(
   private val beatBytes = dataWidth / 8
   require(isPow2(beatBytes), s"AXI data width must be power-of-two bytes, got $dataWidth bits")
   require(dataWidth % 64 == 0, s"AXI data width must be 64-bit aligned, got $dataWidth bits")
+  require(4096 % beatBytes == 0 && beatBytes <= 4096, s"AXI beatBytes $beatBytes must divide 4096")
+  require(baseAddr % beatBytes == 0, s"Base address 0x${baseAddr.toString(16)} must be $beatBytes-byte aligned")
   private val wordsPerBeat = dataWidth / 64
+  private val beatShift = log2Ceil(beatBytes)
+  private val beatsPer4KB = 4096 / beatBytes
+  private val maxBurstBeats = beatsPer4KB.min(256)
 
   val io = IO(new Bundle {
     val ctrl = Flipped(new XDMAMemCtrlIO)
@@ -394,7 +399,11 @@ class DifftestMemCtrl(
       }
     }
     is(sSetup) {
-      burstBeats := Mux(beatsLeft > 256.U, 256.U, beatsLeft(8, 0))
+      val beatsTo4KB =
+        if (beatsPer4KB == 1) 1.U(10.W)
+        else beatsPer4KB.U(10.W) - addr(11, beatShift)
+      val maxThisBurst = Mux(beatsTo4KB < maxBurstBeats.U(10.W), beatsTo4KB(8, 0), maxBurstBeats.U(9.W))
+      burstBeats := Mux(beatsLeft > maxThisBurst, maxThisBurst, beatsLeft(8, 0))
       beat := 0.U
       state := Mux(beatsLeft === 0.U, sDone, sAddr)
     }
