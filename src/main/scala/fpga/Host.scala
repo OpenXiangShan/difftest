@@ -140,7 +140,7 @@ class HostEndpoint(
   io.to_host_axis <> diff2axis.io.axis
 }
 
-/** Shared FPGA DiffTest host bridge (`XDMAConfigBar`, `HostEndpoint`, optional `DifftestMemCtrl`). */
+/** Shared FPGA DiffTest host bridge (`HostConfigBar`, `HostEndpoint`, optional `DifftestMemCtrl`). */
 object DifftestFpgaHost {
   def connect(
     gateway: GatewayResult,
@@ -155,7 +155,7 @@ object DifftestFpgaHost {
     memBaseAddr: BigInt = 0x80000000L,
     toHostEnable: Bool = true.B,
     onMemOut: AXI4Bundle => Unit,
-  ): XDMAHostCtrlIO = noPrefix {
+  ): HostCtrlIO = noPrefix {
     prefix("difftest") {
       val fpgaIO = gateway.fpgaIO.getOrElse(
         throw new IllegalArgumentException("DifftestFpgaHost requires FPGA DiffTest config ('F')")
@@ -171,7 +171,7 @@ object DifftestFpgaHost {
         cnt =/= 0.U
       }
       withClockAndReset(refClock, refReset || cfgReset) {
-        val cfg = Module(new XDMAConfigBar)
+        val cfg = Module(new HostConfigBar)
         cfgResetReq := cfg.io.cfgReset
         val hostCtrl = cfg.io.hostCtrl
         val host = Module(new HostEndpoint(fpgaIO.bits.getWidth, Gateway.hostAxisWidth))

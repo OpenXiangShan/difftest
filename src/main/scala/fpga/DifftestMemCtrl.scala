@@ -301,7 +301,7 @@ class DifftestMemCtrl(
   private val maxBurstBeats = beatsPer4KB.min(256)
 
   val io = IO(new Bundle {
-    val ctrl = Flipped(new XDMAMemCtrlIO)
+    val ctrl = Flipped(new HostMemCtrlIO)
     val cpuClock = Input(Clock())
     val hostClock = Input(Clock())
     val h2c = Flipped(new AXI4Stream(hostAxisWidth))

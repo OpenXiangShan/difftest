@@ -21,7 +21,7 @@ import chisel3.experimental.prefix
 import chisel3.experimental.dataview._
 import chisel3.reflect.DataMirror
 import difftest.common._
-import difftest.fpga.{DifftestFpgaHost, XDMAHostCtrlIO}
+import difftest.fpga.{DifftestFpgaHost, HostCtrlIO}
 import difftest.gateway.Gateway
 
 class DifftestTopIO extends Bundle {
@@ -155,7 +155,7 @@ class SimTop[T <: RawModule with HasDiffTestInterfaces](cpuGen: => T, modPrefix:
       val to_host_axis = IO(new VerilogAXI4StreamRecord(Gateway.hostAxisWidth))
       val from_host_axis = IO(Flipped(new VerilogAXI4StreamRecord(Gateway.hostAxisWidth)))
       val cfg_axilite = IO(Flipped(new VerilogAXI4LiteRecord(32, 32)))
-      val hostCtrl = IO(Output(new XDMAHostCtrlIO))
+      val hostCtrl = IO(Output(new HostCtrlIO))
       hostCtrl := DifftestFpgaHost.connect(
         gateway = gateway,
         refClock = ref_clock.get,
