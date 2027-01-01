@@ -743,6 +743,12 @@ object DifftestModule {
 
   def top[T <: RawModule with HasDiffTestInterfaces](cpuGen: => T): SimTop[T] = top[T](cpuGen, None)
 
+  def fpgaTop[T <: RawModule with HasDiffTestInterfaces](
+    cpuGen: => T,
+    modPrefix: Option[String] = None,
+  ): difftest.fpga.FpgaTop[T] =
+    new difftest.fpga.FpgaTop(cpuGen, modPrefix, isFPGA)
+
   def generateSvhInterface(instances: Seq[DifftestBundle], numCores: Int): Unit = {
     // generate interface by jsonProfile, single-core interface will be copied numCore times
     val difftestSvh = ListBuffer.empty[String]

@@ -140,7 +140,7 @@ class H2CAXIs2Mem(
   )
 
   val io = IO(new Bundle {
-    val pcie_clock = Input(Clock())
+    val hostClock = Input(Clock())
     val enable = Input(Bool())
     val sizeMB = Input(UInt(32.W))
     val axis = Flipped(new AXI4Stream(axisWidth))
@@ -157,11 +157,11 @@ class H2CAXIs2Mem(
   private val beatBytes = dataWidth / 8
 
   private val fifo = Module(new AsyncClockFIFO(new AXI4StreamBundle(axisWidth), fifoDepth))
-  private val enableSync = withClockAndReset(io.pcie_clock, reset) {
+  private val enableSync = withClockAndReset(io.hostClock, reset) {
     RegNext(RegNext(io.enable, false.B), false.B)
   }
 
-  fifo.io.enqClock := io.pcie_clock
+  fifo.io.enqClock := io.hostClock
   fifo.io.enq.valid := io.axis.valid && enableSync
   fifo.io.enq.bits := io.axis.bits
   io.axis.ready := fifo.io.enq.ready && enableSync
@@ -293,12 +293,17 @@ class DifftestMemCtrl(
   private val beatBytes = dataWidth / 8
   require(isPow2(beatBytes), s"AXI data width must be power-of-two bytes, got $dataWidth bits")
   require(dataWidth % 64 == 0, s"AXI data width must be 64-bit aligned, got $dataWidth bits")
+  require(4096 % beatBytes == 0 && beatBytes <= 4096, s"AXI beatBytes $beatBytes must divide 4096")
+  require(baseAddr % beatBytes == 0, s"Base address 0x${baseAddr.toString(16)} must be $beatBytes-byte aligned")
   private val wordsPerBeat = dataWidth / 64
+  private val beatShift = log2Ceil(beatBytes)
+  private val beatsPer4KB = 4096 / beatBytes
+  private val maxBurstBeats = beatsPer4KB.min(256)
 
   val io = IO(new Bundle {
-    val ctrl = Flipped(new XDMAMemCtrlIO)
-    val cpu_clock = Input(Clock())
-    val pcie_clock = Input(Clock())
+    val ctrl = Flipped(new HostMemCtrlIO)
+    val cpuClock = Input(Clock())
+    val hostClock = Input(Clock())
     val h2c = Flipped(new AXI4Stream(hostAxisWidth))
     val cpu = Flipped(new AXI4Bundle(addrWidth, dataWidth, idWidth, userWidth))
     val mem = new AXI4Bundle(addrWidth, dataWidth, idWidth, userWidth)
@@ -329,14 +334,14 @@ class DifftestMemCtrl(
   private val memInitAxi = Wire(new AXI4Bundle(addrWidth, dataWidth, idWidth, userWidth))
   private val h2c = Module(new H2CAXIs2Mem(hostAxisWidth, addrWidth, dataWidth, idWidth, userWidth, baseAddr))
   private val cpuDelayConfig = Module(new StableUIntCDC(32))
-  cpuDelayConfig.io.destinationClock := io.cpu_clock
+  cpuDelayConfig.io.destinationClock := io.cpuClock
   cpuDelayConfig.io.in := io.ctrl.cpuAXIDelay
   // The CPU clock can be gated independently, so delay state must follow the AXI channel clock.
-  private val cpuDelay = withClockAndReset(io.cpu_clock, reset) {
+  private val cpuDelay = withClockAndReset(io.cpuClock, reset) {
     Module(new AXI4DynamicDelayer(axiType))
   }
 
-  h2c.io.pcie_clock := io.pcie_clock
+  h2c.io.hostClock := io.hostClock
   h2c.io.enable := io.ctrl.memH2C
   h2c.io.sizeMB := io.ctrl.h2cSizeMB
   h2c.io.axis <> io.h2c
@@ -346,7 +351,7 @@ class DifftestMemCtrl(
   cpuDelay.io.in.w <> io.cpu.w
   cpuDelay.io.in.ar <> io.cpu.ar
   // Keep mode gating and CPU response arbitration off the same ready/valid path.
-  withClockAndReset(io.cpu_clock, reset) {
+  withClockAndReset(io.cpuClock, reset) {
     io.cpu.r <> Queue(cpuDelay.io.in.r, entries = 2, pipe = false, flow = false)
     io.cpu.b <> Queue(cpuDelay.io.in.b, entries = 2, pipe = false, flow = false)
   }
@@ -394,7 +399,11 @@ class DifftestMemCtrl(
       }
     }
     is(sSetup) {
-      burstBeats := Mux(beatsLeft > 256.U, 256.U, beatsLeft(8, 0))
+      val beatsTo4KB =
+        if (beatsPer4KB == 1) 1.U(10.W)
+        else beatsPer4KB.U(10.W) - addr(11, beatShift)
+      val maxThisBurst = Mux(beatsTo4KB < maxBurstBeats.U(10.W), beatsTo4KB(8, 0), maxBurstBeats.U(9.W))
+      burstBeats := Mux(beatsLeft > maxThisBurst, maxThisBurst, beatsLeft(8, 0))
       beat := 0.U
       state := Mux(beatsLeft === 0.U, sDone, sAddr)
     }

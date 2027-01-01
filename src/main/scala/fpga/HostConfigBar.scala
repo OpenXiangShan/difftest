@@ -20,7 +20,7 @@ import chisel3._
 import chisel3.util._
 import difftest.common.AXI4LiteBundle
 
-/** XDMA Config BAR for both FPGA/FPGA_SIM
+/** Host Config BAR for both FPGA/FPGA_SIM
   *
   * Register Map:
   *   - 0x00: HOST_IO_CFG_RESET
@@ -36,8 +36,11 @@ import difftest.common.AXI4LiteBundle
   *   - 0x28: HOST_IO_MEM_H2C
   *   - 0x2c: HOST_IO_H2C_SIZE_MB
   *   - 0x30: HOST_IO_CPU_AXI_DELAY
+  *   - 0x34: HOST_IO_ILA_BASE_LO
+  *   - 0x38: HOST_IO_ILA_BASE_HI
+  *   - 0x3c: HOST_IO_ILA_SIZE
   */
-class XDMAHostCtrlIO extends Bundle {
+class HostCtrlIO extends Bundle {
   val reset = Bool()
   val diffEnable = Bool()
   val ilaTrigger = Bool()
@@ -45,7 +48,7 @@ class XDMAHostCtrlIO extends Bundle {
   val squashMaxFused = UInt(8.W)
 }
 
-class XDMAMemCtrlIO extends Bundle {
+class HostMemCtrlIO extends Bundle {
   val memInit = Output(Bool())
   val memH2C = Output(Bool())
   val memCPU = Output(Bool())
@@ -56,47 +59,47 @@ class XDMAMemCtrlIO extends Bundle {
   val memStatus = Input(UInt(2.W))
 }
 
-private object XDMAConfigReg extends Enumeration {
+private object HostConfigReg extends Enumeration {
   val CfgReset, HostReset, DiffEnable, IlaTrigger, EnableSquash, SquashMaxFused, Seed, RamSizeMB, MemInit, MemCPU,
     MemH2C, H2CSizeMB, CpuAXIDelay, IlaBaseLo, IlaBaseHi, IlaSize = Value
 }
 
-class XDMAConfigBar(val addrWidth: Int = 32, val dataWidth: Int = 32) extends Module {
-  require(dataWidth == 32, "XDMAConfigBar currently models a 32-bit AXI-Lite BAR")
+class HostConfigBar(val addrWidth: Int = 32, val dataWidth: Int = 32) extends Module {
+  require(dataWidth == 32, "HostConfigBar currently models a 32-bit AXI-Lite BAR")
 
   val io = IO(new Bundle {
     val axilite = Flipped(new AXI4LiteBundle(addrWidth, dataWidth))
     val cfgReset = Output(Bool())
-    val hostCtrl = Output(new XDMAHostCtrlIO)
-    val memCtrl = new XDMAMemCtrlIO
+    val hostCtrl = Output(new HostCtrlIO)
+    val memCtrl = new HostMemCtrlIO
     val ilaBase = Output(UInt(64.W))
     val ilaSize = Output(UInt(32.W))
   })
 
-  private val numRegs = XDMAConfigReg.maxId
+  private val numRegs = HostConfigReg.maxId
   private val idxBits = log2Ceil(numRegs)
   private val regfile = RegInit(VecInit(Seq.tabulate(numRegs) { idx =>
-    val init = if (idx == XDMAConfigReg.SquashMaxFused.id) 255 else 0
+    val init = if (idx == HostConfigReg.SquashMaxFused.id) 255 else 0
     init.U(dataWidth.W)
   }))
 
   private val ilaBase = RegInit(0.U(64.W))
   io.ilaBase := ilaBase
-  io.ilaSize := regfile(XDMAConfigReg.IlaSize.id)
+  io.ilaSize := regfile(HostConfigReg.IlaSize.id)
 
-  io.hostCtrl.reset := regfile(XDMAConfigReg.HostReset.id)(0)
-  io.hostCtrl.diffEnable := regfile(XDMAConfigReg.DiffEnable.id)(0)
-  io.hostCtrl.ilaTrigger := regfile(XDMAConfigReg.IlaTrigger.id)(0)
-  io.hostCtrl.enableSquash := regfile(XDMAConfigReg.EnableSquash.id)(0)
-  io.hostCtrl.squashMaxFused := regfile(XDMAConfigReg.SquashMaxFused.id)(7, 0)
-  io.memCtrl.memInit := regfile(XDMAConfigReg.MemInit.id)(0)
-  io.memCtrl.memH2C := regfile(XDMAConfigReg.MemH2C.id)(0)
-  io.memCtrl.memCPU := regfile(XDMAConfigReg.MemCPU.id)(0)
-  io.memCtrl.seed := regfile(XDMAConfigReg.Seed.id)
-  io.memCtrl.ramSizeMB := regfile(XDMAConfigReg.RamSizeMB.id)
-  io.memCtrl.h2cSizeMB := regfile(XDMAConfigReg.H2CSizeMB.id)
-  io.memCtrl.cpuAXIDelay := regfile(XDMAConfigReg.CpuAXIDelay.id)
-  io.cfgReset := regfile(XDMAConfigReg.CfgReset.id)(0)
+  io.hostCtrl.reset := regfile(HostConfigReg.HostReset.id)(0)
+  io.hostCtrl.diffEnable := regfile(HostConfigReg.DiffEnable.id)(0)
+  io.hostCtrl.ilaTrigger := regfile(HostConfigReg.IlaTrigger.id)(0)
+  io.hostCtrl.enableSquash := regfile(HostConfigReg.EnableSquash.id)(0)
+  io.hostCtrl.squashMaxFused := regfile(HostConfigReg.SquashMaxFused.id)(7, 0)
+  io.memCtrl.memInit := regfile(HostConfigReg.MemInit.id)(0)
+  io.memCtrl.memH2C := regfile(HostConfigReg.MemH2C.id)(0)
+  io.memCtrl.memCPU := regfile(HostConfigReg.MemCPU.id)(0)
+  io.memCtrl.seed := regfile(HostConfigReg.Seed.id)
+  io.memCtrl.ramSizeMB := regfile(HostConfigReg.RamSizeMB.id)
+  io.memCtrl.h2cSizeMB := regfile(HostConfigReg.H2CSizeMB.id)
+  io.memCtrl.cpuAXIDelay := regfile(HostConfigReg.CpuAXIDelay.id)
+  io.cfgReset := regfile(HostConfigReg.CfgReset.id)(0)
 
   private def mergeByByte(oldData: UInt, newData: UInt, strb: UInt): UInt = {
     VecInit((0 until dataWidth / 8).map { i =>
@@ -138,8 +141,8 @@ class XDMAConfigBar(val addrWidth: Int = 32, val dataWidth: Int = 32) extends Mo
     when(writeWord < numRegs.U) {
       regfile(writeIdx) := mergeByByte(regfile(writeIdx), nextWData, nextWStrb)
     }
-    when(writeWord === XDMAConfigReg.IlaBaseLo.id.U && nextWStrb.orR) {
-      ilaBase := Cat(regfile(XDMAConfigReg.IlaBaseHi.id), mergeByByte(regfile(writeIdx), nextWData, nextWStrb))
+    when(writeWord === HostConfigReg.IlaBaseLo.id.U && nextWStrb.orR) {
+      ilaBase := Cat(regfile(HostConfigReg.IlaBaseHi.id), mergeByByte(regfile(writeIdx), nextWData, nextWStrb))
     }
     awValid := false.B
     wValid := false.B
@@ -169,9 +172,9 @@ class XDMAConfigBar(val addrWidth: Int = 32, val dataWidth: Int = 32) extends Mo
   }
 
   when(io.memCtrl.memInit && io.memCtrl.memStatus =/= 0.U) {
-    regfile(XDMAConfigReg.MemInit.id) := io.memCtrl.memStatus
+    regfile(HostConfigReg.MemInit.id) := io.memCtrl.memStatus
   }
   when(io.memCtrl.memH2C && io.memCtrl.memStatus =/= 0.U) {
-    regfile(XDMAConfigReg.MemH2C.id) := io.memCtrl.memStatus
+    regfile(HostConfigReg.MemH2C.id) := io.memCtrl.memStatus
   }
 }
