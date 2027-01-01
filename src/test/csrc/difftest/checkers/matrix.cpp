@@ -321,7 +321,9 @@ int AmuExecRecorder::check(const DifftestAmuWritebackEvent &probe) {
         set_error_pc(state->coreid, probe.pc);
         return STATE_ERROR;
       }
-      record_writeback(*iter, probe);
+      if (event.op != 0 || probe.bankValid) {
+        record_writeback(*iter, probe);
+      }
       if (probe.finish) {
         iter->state = DiffState::WAIT_SWROB_COMMIT;
       }
@@ -459,7 +461,17 @@ int AmuExecChecker::commit_ready_prefix() {
       MmaVerificationBuffer *buffer = nullptr;
       struct AmuCtrlEvent amu_event_nemu = {};
       switch (op) {
-        case 0: // MMA
+        case 0: { // MMA
+          // An empty MMA completes without writing any bank. Preserve the REF accumulator.
+          const bool expects_writeback = amu_event.mtilem && amu_event.mtilen && amu_event.mtilek;
+          if (expects_writeback != static_cast<bool>(iter->res)) {
+            printf("%s writeback for MMA at pc 0x%016lx\n", expects_writeback ? "Missing" : "Unexpected", amu_event.pc);
+            set_error_pc(state->coreid, amu_event.pc);
+            return STATE_ERROR;
+          }
+          if (!expects_writeback) {
+            break;
+          }
           // Allocate buffer for MMA verification
           buffer = mma_verifier->allocate_buffer(&amu_event);
           // Transfer the completed software-ROB result without allocating a copy.
@@ -487,6 +499,7 @@ int AmuExecChecker::commit_ready_prefix() {
           }
 #endif
           break;
+        }
         case 1:   // MLS
         case 3: { // Arith
           amu_event_nemu = to_nemu_amu_ctrl(amu_event);
