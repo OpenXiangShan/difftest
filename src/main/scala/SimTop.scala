@@ -61,7 +61,7 @@ class UARTIO extends Bundle {
   }
 }
 
-case class DifftestMemIO(cpu: Record, mem: Option[Record] = None)
+case class DifftestMemIO(cpu: Record, mem: Option[Record] = None, socClock: Option[Clock] = None)
 
 case class DifftestJTAGIO(tck: Clock, tms: Bool, tdi: Bool, tdoData: Bool, tdoDriven: Bool, reset: Reset)
 

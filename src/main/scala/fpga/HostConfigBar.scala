@@ -56,7 +56,8 @@ class HostMemCtrlIO extends Bundle {
   val ramSizeMB = Output(UInt(32.W))
   val h2cSizeMB = Output(UInt(32.W))
   val cpuAXIDelay = Output(UInt(32.W))
-  val memStatus = Input(UInt(2.W))
+  val memInitStatus = Input(UInt(2.W))
+  val memH2CStatus = Input(UInt(2.W))
 }
 
 private object HostConfigReg extends Enumeration {
@@ -92,14 +93,13 @@ class HostConfigBar(val addrWidth: Int = 32, val dataWidth: Int = 32) extends Mo
   io.hostCtrl.ilaTrigger := regfile(HostConfigReg.IlaTrigger.id)(0)
   io.hostCtrl.enableSquash := regfile(HostConfigReg.EnableSquash.id)(0)
   io.hostCtrl.squashMaxFused := regfile(HostConfigReg.SquashMaxFused.id)(7, 0)
-  io.memCtrl.memInit := regfile(HostConfigReg.MemInit.id)(0)
-  io.memCtrl.memH2C := regfile(HostConfigReg.MemH2C.id)(0)
+  io.memCtrl.memInit := regfile(HostConfigReg.MemInit.id) === 1.U
+  io.memCtrl.memH2C := regfile(HostConfigReg.MemH2C.id) === 1.U
   io.memCtrl.memCPU := regfile(HostConfigReg.MemCPU.id)(0)
   io.memCtrl.seed := regfile(HostConfigReg.Seed.id)
   io.memCtrl.ramSizeMB := regfile(HostConfigReg.RamSizeMB.id)
   io.memCtrl.h2cSizeMB := regfile(HostConfigReg.H2CSizeMB.id)
   io.memCtrl.cpuAXIDelay := regfile(HostConfigReg.CpuAXIDelay.id)
-  io.cfgReset := regfile(HostConfigReg.CfgReset.id)(0)
 
   private def mergeByByte(oldData: UInt, newData: UInt, strb: UInt): UInt = {
     VecInit((0 until dataWidth / 8).map { i =>
@@ -114,8 +114,18 @@ class HostConfigBar(val addrWidth: Int = 32, val dataWidth: Int = 32) extends Mo
   val wValid = RegInit(false.B)
   val bValid = RegInit(false.B)
 
-  io.axilite.aw.ready := !awValid && !bValid
-  io.axilite.w.ready := !wValid && !bValid
+  val arReady = RegInit(true.B)
+  val rValid = RegInit(false.B)
+  val rData = Reg(UInt(dataWidth.W))
+
+  // Once CfgReset is pending, stop admitting new AXI-Lite requests and wait for
+  // all accepted write/read responses to drain before asserting cfgReset.
+  val resetPending = regfile(HostConfigReg.CfgReset.id)(0)
+  val acceptRequests = !reset.asBool && !resetPending
+  io.cfgReset := resetPending && !awValid && !wValid && !bValid && !rValid
+
+  io.axilite.aw.ready := acceptRequests && !awValid && !bValid
+  io.axilite.w.ready := acceptRequests && !wValid && !bValid
   io.axilite.b.valid := bValid
   io.axilite.b.bits.resp := 0.U
 
@@ -137,8 +147,19 @@ class HostConfigBar(val addrWidth: Int = 32, val dataWidth: Int = 32) extends Mo
     wstrb := io.axilite.w.bits.strb
     wValid := true.B
   }
+  // Ignore software writes to MemInit/MemH2C and their active parameters while
+  // the corresponding memory operation is in flight; recovering a stalled
+  // operation requires CfgReset (when no downstream DDR AXI burst is in flight,
+  // or with a full DDR reset).
+  val memInitReg = Seq(HostConfigReg.MemInit, HostConfigReg.Seed, HostConfigReg.RamSizeMB)
+    .map(_.id.U === writeWord)
+    .reduce(_ || _)
+  val memH2CReg = Seq(HostConfigReg.MemH2C, HostConfigReg.H2CSizeMB)
+    .map(_.id.U === writeWord)
+    .reduce(_ || _)
+  val memOpBusy = (memInitReg && io.memCtrl.memInit) || (memH2CReg && io.memCtrl.memH2C)
   when(doWrite) {
-    when(writeWord < numRegs.U) {
+    when(writeWord < numRegs.U && !memOpBusy) {
       regfile(writeIdx) := mergeByByte(regfile(writeIdx), nextWData, nextWStrb)
     }
     when(writeWord === HostConfigReg.IlaBaseLo.id.U && nextWStrb.orR) {
@@ -151,16 +172,12 @@ class HostConfigBar(val addrWidth: Int = 32, val dataWidth: Int = 32) extends Mo
     bValid := false.B
   }
 
-  val arReady = RegInit(true.B)
-  val rValid = RegInit(false.B)
-  val rData = Reg(UInt(dataWidth.W))
-
-  io.axilite.ar.ready := arReady
+  io.axilite.ar.ready := acceptRequests && arReady
   io.axilite.r.valid := rValid
   io.axilite.r.bits.data := rData
   io.axilite.r.bits.resp := 0.U
 
-  when(io.axilite.ar.valid && arReady) {
+  when(io.axilite.ar.fire) {
     val readWord = io.axilite.ar.bits.addr(addrWidth - 1, 2)
     val readIdx = readWord(idxBits - 1, 0)
     rData := Mux(readWord < numRegs.U, regfile(readIdx), 0.U)
@@ -171,10 +188,10 @@ class HostConfigBar(val addrWidth: Int = 32, val dataWidth: Int = 32) extends Mo
     rValid := false.B
   }
 
-  when(io.memCtrl.memInit && io.memCtrl.memStatus =/= 0.U) {
-    regfile(HostConfigReg.MemInit.id) := io.memCtrl.memStatus
+  when(io.memCtrl.memInit && io.memCtrl.memInitStatus =/= 0.U) {
+    regfile(HostConfigReg.MemInit.id) := io.memCtrl.memInitStatus
   }
-  when(io.memCtrl.memH2C && io.memCtrl.memStatus =/= 0.U) {
-    regfile(HostConfigReg.MemH2C.id) := io.memCtrl.memStatus
+  when(io.memCtrl.memH2C && io.memCtrl.memH2CStatus =/= 0.U) {
+    regfile(HostConfigReg.MemH2C.id) := io.memCtrl.memH2CStatus
   }
 }
