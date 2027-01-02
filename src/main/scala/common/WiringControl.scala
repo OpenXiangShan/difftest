@@ -16,6 +16,7 @@
 package difftest.common
 
 import chisel3._
+import chisel3.probe
 import chisel3.util.experimental.BoringUtils
 import chisel3.reflect.DataMirror
 
@@ -79,8 +80,12 @@ object DifftestWiring {
     val info = getWire(data, name, isHierarchical).addSink()
     require(!info.isPending, s"[${info.name}]: Wiring requires addSource before addSink")
     if (DataMirror.isVisible(info.data)) {
-      data := info.data
-    } else if (isHierarchical) {
+      if (DataMirror.hasProbeTypeModifier(info.data)) {
+        data := probe.read(info.data)
+      } else {
+        data := info.data
+      }
+    } else if (isHierarchical || DataMirror.hasProbeTypeModifier(info.data)) {
       data := WiringControl.tapAndRead(info.data)
     } else {
       data := WiringControl.bore(info.data)
