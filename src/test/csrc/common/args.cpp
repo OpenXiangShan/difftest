@@ -45,6 +45,7 @@ enum {
   OPT_MMA_CPU_THREADS,
 #ifdef FPGA_HOST
   OPT_NO_LINK,
+  OPT_NO_SPARSE_H2C,
   OPT_XDMA_BATCH_READ,
   OPT_ILA_SIZE,
   OPT_TAKE_CPT,
@@ -166,6 +167,7 @@ static inline void print_help(const char *file) {
   printf("      --no-diff              skip REF checking; keep DUT data and trap detection\n");
 #ifdef FPGA_HOST
   printf("      --no-link              disable DiffTest transport (implies --no-diff)\n");
+  printf("      --no-sparse-h2c        force linear H2C workload loading\n");
   printf("      --xdma-batch-read      enable C2H batch reads for local single-channel XDMA with a packet pool\n");
   printf("      --take-cpt=SPEC        FORK checkpoints: [instr:|cycle:](N|-N[,-N]...) (default: instr, K/M/B)\n");
   printf("      --ila-size=N           maximum DUT cycles ahead of SLOW, 0 disables (default)\n");
@@ -257,6 +259,7 @@ CommonArgs parse_args(int argc, const char *argv[]) {
     { "mma-cpu-threads",   1, NULL, OPT_MMA_CPU_THREADS },
 #ifdef FPGA_HOST
     { "no-link",           0, NULL, OPT_NO_LINK },
+    { "no-sparse-h2c",     0, NULL, OPT_NO_SPARSE_H2C },
     { "xdma-batch-read",   0, NULL, OPT_XDMA_BATCH_READ },
     { "ila-size",          1, NULL, OPT_ILA_SIZE },
     { "take-cpt",          1, NULL, OPT_TAKE_CPT },
@@ -453,6 +456,7 @@ CommonArgs parse_args(int argc, const char *argv[]) {
         args.ila_size = static_cast<uint32_t>(size);
         continue;
       }
+      case OPT_NO_SPARSE_H2C: args.sparse_h2c = false; continue;
       case OPT_XDMA_BATCH_READ: args.xdma_batch_read = true; continue;
       case OPT_NO_LINK:
         args.enable_link = false;

@@ -159,6 +159,15 @@ public:
   void save_linear_memory(const char *filename);
 };
 
+struct SparseMemoryRun {
+  uint64_t offset;
+  uint64_t length;
+  bool is_zero;
+};
+
+void scan_sparse_memory(const void *image, uint64_t image_size, uint64_t total_size, uint64_t block_size,
+                        const std::function<void(const SparseMemoryRun &)> &on_run);
+
 extern SimMemory *simMemory;
 // This is to initialize the common mmap RAM
 void init_ram(const char *image, uint64_t n_bytes, bool random_mem = false, uint32_t seed = 0);
