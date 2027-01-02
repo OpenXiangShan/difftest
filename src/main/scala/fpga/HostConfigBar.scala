@@ -137,6 +137,12 @@ class HostConfigBar(val addrWidth: Int = 32, val dataWidth: Int = 32) extends Mo
     wstrb := io.axilite.w.bits.strb
     wValid := true.B
   }
+  when(io.memCtrl.memInit && io.memCtrl.memStatus =/= 0.U) {
+    regfile(HostConfigReg.MemInit.id) := io.memCtrl.memStatus
+  }
+  when(io.memCtrl.memH2C && io.memCtrl.memStatus =/= 0.U) {
+    regfile(HostConfigReg.MemH2C.id) := io.memCtrl.memStatus
+  }
   when(doWrite) {
     when(writeWord < numRegs.U) {
       regfile(writeIdx) := mergeByByte(regfile(writeIdx), nextWData, nextWStrb)
@@ -169,12 +175,5 @@ class HostConfigBar(val addrWidth: Int = 32, val dataWidth: Int = 32) extends Mo
   }.elsewhen(rValid && io.axilite.r.ready) {
     arReady := true.B
     rValid := false.B
-  }
-
-  when(io.memCtrl.memInit && io.memCtrl.memStatus =/= 0.U) {
-    regfile(HostConfigReg.MemInit.id) := io.memCtrl.memStatus
-  }
-  when(io.memCtrl.memH2C && io.memCtrl.memStatus =/= 0.U) {
-    regfile(HostConfigReg.MemH2C.id) := io.memCtrl.memStatus
   }
 }

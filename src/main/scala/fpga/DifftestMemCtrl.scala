@@ -18,14 +18,14 @@ package difftest.fpga
 import chisel3._
 import chisel3.util._
 import difftest.DifftestMemIO
-import difftest.common.{AXI4Bundle, AXI4Stream, AXI4StreamBundle}
+import difftest.common.{AXI4Bundle, AXI4Stream}
 
-object MemInitState extends ChiselEnum {
-  val sIdle, sSetup, sAddr, sData, sResp, sDone = Value
+private object MemLoaderState extends ChiselEnum {
+  val sIdle, sReadPayload, sSetup, sAddr, sData, sResp, sDone, sError = Value
 }
 
-object H2CAXIs2MemState extends ChiselEnum {
-  val sIdle, sReadPayload, sAddr, sData, sResp, sDone = Value
+private object MemLoaderMode extends ChiselEnum {
+  val mInit, mLinear = Value
 }
 
 class AsyncClockFIFO[T <: Data](gen: T, depth: Int, bankWidth: Int = 0) extends Module {
@@ -122,69 +122,94 @@ class AsyncClockFIFO[T <: Data](gen: T, depth: Int, bankWidth: Int = 0) extends 
   }
 }
 
-class H2CAXIs2Mem(
-  val axisWidth: Int,
-  val addrWidth: Int,
-  val dataWidth: Int,
-  val idWidth: Int,
-  val userWidth: Int,
-  val baseAddr: BigInt,
-) extends Module {
-  require(axisWidth % 8 == 0, s"AXIS width $axisWidth must be byte-aligned")
-  require(dataWidth % 8 == 0, s"AXI data width $dataWidth must be byte-aligned")
-  require(axisWidth % dataWidth == 0, s"AXIS width $axisWidth must be a multiple of AXI data width $dataWidth")
-  require(isPow2(dataWidth / 8), s"AXI data width must be power-of-two bytes, got $dataWidth bits")
-  require(
-    baseAddr >= 0 && baseAddr < (BigInt(1) << addrWidth),
-    s"H2C base address 0x${baseAddr.toString(16)} exceeds $addrWidth-bit AXI address",
-  )
+private[fpga] class MemLoader(axiType: AXI4Bundle, axisWidth: Int, baseAddr: BigInt) extends Module {
+  import MemLoaderMode._
+  import MemLoaderState._
+
+  private val addrWidth = axiType.addrWidth
+  private val dataWidth = axiType.dataWidth
+  private val axisBytes = axisWidth / 8
+  private val beatBytes = dataWidth / 8
+  require(axisWidth >= 64 && axisWidth % 8 == 0 && isPow2(axisBytes) && 4096 % axisBytes == 0)
+  require(dataWidth % 64 == 0 && isPow2(beatBytes) && axisWidth % dataWidth == 0 && 4096 % beatBytes == 0)
+  require(baseAddr >= 0 && baseAddr < (BigInt(1) << addrWidth) && baseAddr % beatBytes == 0)
 
   val io = IO(new Bundle {
+    val memInit = Input(Bool())
+    val memH2C = Input(Bool())
+    val seed = Input(UInt(32.W))
+    val ramSizeMB = Input(UInt(32.W))
+    val h2cSizeMB = Input(UInt(32.W))
     val hostClock = Input(Clock())
-    val enable = Input(Bool())
-    val sizeMB = Input(UInt(32.W))
-    val axis = Flipped(new AXI4Stream(axisWidth))
-    val axi = new AXI4Bundle(addrWidth, dataWidth, idWidth, userWidth)
-    val done = Output(Bool())
+    val h2c = Flipped(new AXI4Stream(axisWidth))
+    val axi = new AXI4Bundle(addrWidth, dataWidth, axiType.idWidth, axiType.userWidth)
+    val axiBusy = Output(Bool())
+    val status = Output(UInt(2.W))
   })
 
-  import H2CAXIs2MemState._
-
-  private val fifoDepth = 32
+  private val beatShift = log2Ceil(beatBytes)
+  private val wordsPerBeat = dataWidth / 64
+  private val beatsPer4KB = 4096 / beatBytes
+  private val maxBurstBeats = beatsPer4KB.min(256)
   private val chunksPerAxis = axisWidth / dataWidth
-  private val chunkWidth = log2Ceil(chunksPerAxis).max(1)
-  private val burstWidth = log2Ceil(chunksPerAxis + 1).max(1)
-  private val beatBytes = dataWidth / 8
+  private val maxAddrBytes = (BigInt(1) << addrWidth) - baseAddr
+  private val activeReq = io.memInit || io.memH2C
+  private val reqSizeMB = Mux(io.memInit, io.ramSizeMB, io.h2cSizeMB)
+  private val reqBytes = reqSizeMB << 20
+  private val totalBeats = reqSizeMB << (20 - beatShift)
+  private val rangeError = (reqSizeMB =/= 0.U && reqBytes > maxAddrBytes.U) ||
+    (!io.memInit && io.ramSizeMB =/= 0.U && io.h2cSizeMB > io.ramSizeMB)
 
-  private val fifo = Module(new AsyncClockFIFO(new AXI4StreamBundle(axisWidth), fifoDepth))
+  private val fifo = Module(new AsyncClockFIFO(UInt(axisWidth.W), 32))
   private val enableSync = withClockAndReset(io.hostClock, reset) {
-    RegNext(RegNext(io.enable, false.B), false.B)
+    RegNext(RegNext(io.memH2C && !io.memInit, false.B), false.B)
   }
-
   fifo.io.enqClock := io.hostClock
-  fifo.io.enq.valid := io.axis.valid && enableSync
-  fifo.io.enq.bits := io.axis.bits
-  io.axis.ready := fifo.io.enq.ready && enableSync
+  fifo.io.enq.valid := io.h2c.valid && enableSync
+  fifo.io.enq.bits := io.h2c.bits.data
+  io.h2c.ready := fifo.io.enq.ready && enableSync
 
   private val state = RegInit(sIdle)
-  private val addr = RegInit(baseAddr.U(addrWidth.W))
-  private val beatsLeft = RegInit(0.U((addrWidth + 1).W))
+  private val mode = RegInit(mInit)
+  private val isInit = mode === mInit
+  private val zeroData = Reg(Bool())
+  private val needsPayload = !isInit && !zeroData
+  private val inAxiTxn = state === sAddr || state === sData || state === sResp
+  private val reqActiveForMode = Mux(isInit, io.memInit, !io.memInit && io.memH2C)
+  private val abortTxn = RegInit(false.B)
+  private val addr = Reg(UInt(addrWidth.W))
+  private val totalBeatsLeft = Reg(chiselTypeOf(totalBeats))
+  private val cmdBeatsLeft = Reg(chiselTypeOf(totalBeats))
+  private val burstBeats = Reg(UInt(9.W))
+  private val burstBeat = Reg(UInt(9.W))
+  private val lfsr = Reg(UInt(64.W))
+  private val lfsrSteps = Seq.iterate(lfsr, wordsPerBeat + 1)(nextLFSR)
+  private val randomData = VecInit(lfsrSteps.init).asUInt
   private val payload = Reg(UInt(axisWidth.W))
-  private val chunk = RegInit(0.U(chunkWidth.W))
-  private val burstBeats = RegInit(0.U(burstWidth.W))
-  private val burstBeat = RegInit(0.U(burstWidth.W))
+  private val chunk = Reg(UInt(log2Ceil(chunksPerAxis).max(1).W))
+  private val payloadBeatsLeft = RegInit(0.U(log2Ceil(chunksPerAxis + 1).W))
   private val payloadWords = payload.asTypeOf(Vec(chunksPerAxis, UInt(dataWidth.W)))
-  private val beatsInPayload = chunksPerAxis.U(burstWidth.W)
+  private val payloadWord = if (chunksPerAxis == 1) payload else payloadWords(chunk)
+
+  io.axiBusy := inAxiTxn
+  io.status := Mux(state === sError, 3.U(2.W), Mux(state === sDone, 2.U(2.W), 0.U(2.W)))
+  // Drain rejected H2C transfers so the host can finish write() and poll the error.
+  fifo.io.deq.ready := activeReq && (state === sReadPayload || (state === sError && !isInit))
+
+  private def nextBurstBeats(availPayload: UInt): UInt = {
+    val beatsTo4KB = if (beatsPer4KB == 1) 1.U else beatsPer4KB.U - addr.pad(12)(11, beatShift)
+    cmdBeatsLeft.min(maxBurstBeats.U).min(beatsTo4KB).min(availPayload)
+  }
 
   io.axi.aw.valid := state === sAddr
   io.axi.aw.bits := 0.U.asTypeOf(io.axi.aw.bits)
   io.axi.aw.bits.addr := addr
   io.axi.aw.bits.len := burstBeats - 1.U
-  io.axi.aw.bits.size := log2Ceil(beatBytes).U
+  io.axi.aw.bits.size := beatShift.U
   io.axi.aw.bits.burst := 1.U
 
   io.axi.w.valid := state === sData
-  io.axi.w.bits.data := payloadWords(chunk)
+  io.axi.w.bits.data := Mux(zeroData, 0.U, Mux(isInit, randomData, payloadWord))
   io.axi.w.bits.strb := Fill(beatBytes, 1.U(1.W))
   io.axi.w.bits.last := burstBeat === burstBeats - 1.U
 
@@ -193,30 +218,54 @@ class H2CAXIs2Mem(
   io.axi.ar.bits := 0.U.asTypeOf(io.axi.ar.bits)
   io.axi.r.ready := false.B
 
-  io.done := state === sDone
-  fifo.io.deq.ready := state === sReadPayload && io.enable
+  when(inAxiTxn && !reqActiveForMode) {
+    abortTxn := true.B
+  }
 
-  when(!io.enable) {
+  when((!activeReq || (state =/= sIdle && !reqActiveForMode)) && !inAxiTxn) {
     state := sIdle
-    addr := baseAddr.U(addrWidth.W)
-    beatsLeft := (io.sizeMB << (20 - log2Ceil(beatBytes))).asUInt
+    payloadBeatsLeft := 0.U
+    abortTxn := false.B
   }.otherwise {
     switch(state) {
       is(sIdle) {
-        when(beatsLeft === 0.U) {
+        mode := Mux(io.memInit, mInit, mLinear)
+        addr := baseAddr.U
+        totalBeatsLeft := totalBeats
+        cmdBeatsLeft := totalBeats
+        zeroData := io.memInit && io.seed === 0.U
+        when(rangeError) {
+          state := sError
+        }.elsewhen(io.memInit) {
+          when(reqSizeMB =/= 0.U) {
+            val seedState = nextLFSR(Cat(0.U(32.W), io.seed))
+            val initFirstWord = Mux(io.seed === 0.U, 0.U, seedState)
+            lfsr := seedState
+            printf(
+              p"[FPGA_SIM] Memory random init with seed = ${io.seed}, first word = 0x${Hexadecimal(initFirstWord)}\n"
+            )
+            state := sSetup
+          }
+        }.elsewhen(reqSizeMB === 0.U) {
           state := sDone
-        }.elsewhen(fifo.io.deq.valid) {
+        }.otherwise {
           state := sReadPayload
         }
       }
       is(sReadPayload) {
         when(fifo.io.deq.fire) {
-          payload := fifo.io.deq.bits.data
+          payload := fifo.io.deq.bits
+          payloadBeatsLeft := chunksPerAxis.U
           chunk := 0.U
+          burstBeats := nextBurstBeats(chunksPerAxis.U)
           burstBeat := 0.U
-          burstBeats := Mux(beatsLeft > beatsInPayload, beatsInPayload, beatsLeft(burstWidth - 1, 0))
           state := sAddr
         }
+      }
+      is(sSetup) {
+        burstBeats := nextBurstBeats(Mux(needsPayload, payloadBeatsLeft, maxBurstBeats.U))
+        burstBeat := 0.U
+        state := sAddr
       }
       is(sAddr) {
         when(io.axi.aw.fire) {
@@ -226,26 +275,47 @@ class H2CAXIs2Mem(
       is(sData) {
         when(io.axi.w.fire) {
           addr := addr + beatBytes.U
+          burstBeat := burstBeat + 1.U
+          when(isInit) {
+            lfsr := lfsrSteps.last
+          }
+          when(needsPayload) {
+            chunk := chunk + 1.U
+            payloadBeatsLeft := payloadBeatsLeft - 1.U
+          }
           when(io.axi.w.bits.last) {
             state := sResp
-          }.otherwise {
-            chunk := chunk + 1.U
-            burstBeat := burstBeat + 1.U
           }
         }
       }
       is(sResp) {
         when(io.axi.b.fire) {
-          beatsLeft := beatsLeft - burstBeats.asTypeOf(beatsLeft)
-          state := Mux(beatsLeft === burstBeats.asTypeOf(beatsLeft), sDone, sReadPayload)
-        }
-      }
-      is(sDone) {
-        when(!io.enable) {
-          state := sIdle
+          when(abortTxn || !reqActiveForMode) {
+            state := sIdle
+            payloadBeatsLeft := 0.U
+            abortTxn := false.B
+          }.elsewhen(io.axi.b.bits.resp =/= 0.U) {
+            state := sError
+          }.otherwise {
+            totalBeatsLeft := totalBeatsLeft - burstBeats
+            cmdBeatsLeft := cmdBeatsLeft - burstBeats
+            when(totalBeatsLeft === burstBeats) {
+              state := sDone
+            }.elsewhen(needsPayload && payloadBeatsLeft === 0.U) {
+              state := sReadPayload
+            }.otherwise {
+              state := sSetup
+            }
+          }
         }
       }
     }
+  }
+
+  private def nextLFSR(state: UInt): UInt = {
+    val bit = state(0) ^ state(1) ^ state(3) ^ state(4)
+    val next = Cat(bit, state(state.getWidth - 1, 1))
+    Mux(next === 0.U, 1.U, next)
   }
 }
 
@@ -290,15 +360,6 @@ class DifftestMemCtrl(
   private val dataWidth = axiType.dataWidth
   private val idWidth = axiType.idWidth
   private val userWidth = axiType.userWidth
-  private val beatBytes = dataWidth / 8
-  require(isPow2(beatBytes), s"AXI data width must be power-of-two bytes, got $dataWidth bits")
-  require(dataWidth % 64 == 0, s"AXI data width must be 64-bit aligned, got $dataWidth bits")
-  require(4096 % beatBytes == 0 && beatBytes <= 4096, s"AXI beatBytes $beatBytes must divide 4096")
-  require(baseAddr % beatBytes == 0, s"Base address 0x${baseAddr.toString(16)} must be $beatBytes-byte aligned")
-  private val wordsPerBeat = dataWidth / 64
-  private val beatShift = log2Ceil(beatBytes)
-  private val beatsPer4KB = 4096 / beatBytes
-  private val maxBurstBeats = beatsPer4KB.min(256)
 
   val io = IO(new Bundle {
     val ctrl = Flipped(new HostMemCtrlIO)
@@ -309,30 +370,19 @@ class DifftestMemCtrl(
     val mem = new AXI4Bundle(addrWidth, dataWidth, idWidth, userWidth)
   })
 
-  import MemInitState._
+  private val loaderReq = io.ctrl.memInit || io.ctrl.memH2C
+  private val loader = Module(new MemLoader(axiType, hostAxisWidth, baseAddr))
+  private val memSrcLoader = loaderReq || loader.io.axiBusy
+  private val memSrcCPU = io.ctrl.memCPU && !memSrcLoader
+  loader.io.memInit := io.ctrl.memInit
+  loader.io.memH2C := io.ctrl.memH2C
+  loader.io.seed := io.ctrl.seed
+  loader.io.ramSizeMB := io.ctrl.ramSizeMB
+  loader.io.h2cSizeMB := io.ctrl.h2cSizeMB
+  loader.io.hostClock := io.hostClock
+  loader.io.h2c <> io.h2c
+  io.ctrl.memStatus := Mux(loaderReq, loader.io.status, 0.U(2.W))
 
-  private val state = RegInit(sIdle)
-  private val addr = RegInit(0.U(addrWidth.W))
-  private val beatsLeft = RegInit(0.U((addrWidth + 1).W))
-  private val burstBeats = Reg(UInt(9.W))
-  private val beat = Reg(UInt(9.W))
-  private val lfsr = RegInit(0.U(64.W))
-  private val initBytesWidth = (addrWidth + 21).max(64)
-  private val initSizeMB = Wire(UInt(initBytesWidth.W))
-  initSizeMB := io.ctrl.ramSizeMB
-  private val initBytes = (initSizeMB << 20)(initBytesWidth - 1, 0)
-  private val maxInitBytes =
-    if (baseAddr >= (BigInt(1) << addrWidth)) BigInt(0) else (BigInt(1) << addrWidth) - baseAddr
-  private val initRangeError = io.ctrl.ramSizeMB =/= 0.U && initBytes > maxInitBytes.U(initBytesWidth.W)
-  private val start = io.ctrl.memInit && io.ctrl.ramSizeMB =/= 0.U && !initRangeError
-  private val randomData = VecInit(lfsrWords(lfsr, wordsPerBeat)).asUInt
-  private val nextState = stepLFSR(lfsr, wordsPerBeat)
-  private val memDone = state === sDone
-  private val memSrcInit = io.ctrl.memInit
-  private val memSrcH2C = io.ctrl.memH2C && !memSrcInit
-  private val memSrcCPU = io.ctrl.memCPU && !memSrcInit && !memSrcH2C
-  private val memInitAxi = Wire(new AXI4Bundle(addrWidth, dataWidth, idWidth, userWidth))
-  private val h2c = Module(new H2CAXIs2Mem(hostAxisWidth, addrWidth, dataWidth, idWidth, userWidth, baseAddr))
   private val cpuDelayConfig = Module(new StableUIntCDC(32))
   cpuDelayConfig.io.destinationClock := io.cpuClock
   cpuDelayConfig.io.in := io.ctrl.cpuAXIDelay
@@ -341,10 +391,6 @@ class DifftestMemCtrl(
     Module(new AXI4DynamicDelayer(axiType))
   }
 
-  h2c.io.hostClock := io.hostClock
-  h2c.io.enable := io.ctrl.memH2C
-  h2c.io.sizeMB := io.ctrl.h2cSizeMB
-  h2c.io.axis <> io.h2c
   cpuDelay.io.enable := memSrcCPU
   cpuDelay.io.delayCycles := cpuDelayConfig.io.out
   cpuDelay.io.in.aw <> io.cpu.aw
@@ -356,97 +402,7 @@ class DifftestMemCtrl(
     io.cpu.b <> Queue(cpuDelay.io.in.b, entries = 2, pipe = false, flow = false)
   }
 
-  io.ctrl.memStatus := MuxCase(
-    0.U(2.W),
-    Seq(
-      (io.ctrl.memInit && initRangeError) -> 3.U(2.W),
-      (io.ctrl.memInit && memDone) -> 2.U(2.W),
-      (io.ctrl.memH2C && h2c.io.done) -> 2.U(2.W),
-    ),
-  )
-
-  memInitAxi.aw.valid := state === sAddr
-  memInitAxi.aw.bits := 0.U.asTypeOf(memInitAxi.aw.bits)
-  memInitAxi.aw.bits.addr := addr
-  memInitAxi.aw.bits.len := burstBeats(7, 0) - 1.U
-  memInitAxi.aw.bits.size := log2Ceil(beatBytes).U
-  memInitAxi.aw.bits.burst := 1.U
-
-  memInitAxi.w.valid := state === sData
-  memInitAxi.w.bits.data := Mux(io.ctrl.seed === 0.U, 0.U, randomData)
-  memInitAxi.w.bits.strb := Fill(beatBytes, 1.U(1.W))
-  memInitAxi.w.bits.last := beat === burstBeats - 1.U
-
-  memInitAxi.b.ready := state === sResp
-  memInitAxi.ar.valid := false.B
-  memInitAxi.ar.bits := 0.U.asTypeOf(memInitAxi.ar.bits)
-  memInitAxi.r.ready := false.B
-
-  connectMux(Seq(cpuDelay.io.out -> memSrcCPU, h2c.io.axi -> memSrcH2C, memInitAxi -> memSrcInit))
-
-  switch(state) {
-    is(sIdle) {
-      when(start) {
-        val seedState = nextLFSR(Cat(0.U(32.W), io.ctrl.seed))
-        val initFirstWord = Mux(io.ctrl.seed === 0.U, 0.U, seedState)
-        addr := baseAddr.U
-        beatsLeft := (io.ctrl.ramSizeMB << (20 - log2Ceil(beatBytes))).asUInt
-        lfsr := seedState
-        printf(
-          p"[FPGA_SIM] Memory random init with seed = ${io.ctrl.seed}, first word = 0x${Hexadecimal(initFirstWord)}\n"
-        )
-        state := sSetup
-      }
-    }
-    is(sSetup) {
-      val beatsTo4KB =
-        if (beatsPer4KB == 1) 1.U(10.W)
-        else beatsPer4KB.U(10.W) - addr(11, beatShift)
-      val maxThisBurst = Mux(beatsTo4KB < maxBurstBeats.U(10.W), beatsTo4KB(8, 0), maxBurstBeats.U(9.W))
-      burstBeats := Mux(beatsLeft > maxThisBurst, maxThisBurst, beatsLeft(8, 0))
-      beat := 0.U
-      state := Mux(beatsLeft === 0.U, sDone, sAddr)
-    }
-    is(sAddr) {
-      when(memInitAxi.aw.fire) {
-        state := sData
-      }
-    }
-    is(sData) {
-      when(memInitAxi.w.fire) {
-        beat := beat + 1.U
-        lfsr := nextState
-        when(memInitAxi.w.bits.last) {
-          state := sResp
-        }
-      }
-    }
-    is(sResp) {
-      when(memInitAxi.b.fire) {
-        val clearedBeats = burstBeats.asTypeOf(beatsLeft)
-        beatsLeft := beatsLeft - clearedBeats
-        addr := addr + (burstBeats << log2Ceil(beatBytes)).asUInt
-        state := Mux(beatsLeft === clearedBeats, sDone, sSetup)
-      }
-    }
-    is(sDone) {
-      when(!io.ctrl.memInit) {
-        state := sIdle
-      }
-    }
-  }
-
-  private def nextLFSR(state: UInt): UInt = {
-    val bit = state(0) ^ state(1) ^ state(3) ^ state(4)
-    val next = Cat(bit, state(state.getWidth - 1, 1))
-    Mux(next === 0.U, 1.U, next)
-  }
-
-  private def lfsrWords(state: UInt, n: Int): Seq[UInt] =
-    Seq.iterate(state, n)(nextLFSR)
-
-  private def stepLFSR(state: UInt, n: Int): UInt =
-    (0 until n).foldLeft(state) { case (s, _) => nextLFSR(s) }
+  connectMux(Seq(cpuDelay.io.out -> memSrcCPU, loader.io.axi -> memSrcLoader))
 
   private def connectMux(vAxis: Seq[(AXI4Bundle, Bool)]): Unit = {
     require(vAxis.nonEmpty)
