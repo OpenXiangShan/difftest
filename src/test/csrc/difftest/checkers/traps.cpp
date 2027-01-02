@@ -56,11 +56,17 @@ void ArchEventChecker::clear_valid(DifftestArchEvent &probe) {
 int ArchEventChecker::check(const DifftestArchEvent &probe) {
   // interrupt has a higher priority than exception
   // TODO: we should ensure they don't happen at the same time
-  if (probe.interrupt || probe.virtualInterruptIsHvictlInject) {
-    return do_interrupt(probe);
-  } else {
-    return do_exception(probe);
+  const bool interrupt = probe.interrupt || probe.virtualInterruptIsHvictlInject;
+  const int result = interrupt ? do_interrupt(probe) : do_exception(probe);
+#ifdef CONFIG_DIFFTEST_TRACEEXT
+  // Capture the event produced by the reference trap path after normal Difftest
+  // has delivered the exception or the synchronized interrupt.
+  const auto kind = interrupt ? RefTraceExtEvent::Interrupt : RefTraceExtEvent::Exception;
+  if (result == STATE_OK && !proxy->capture_trace_ext(kind, state->coreid)) {
+    return STATE_ERROR;
   }
+#endif // CONFIG_DIFFTEST_TRACEEXT
+  return result;
 }
 
 int ArchEventChecker::do_interrupt(const DifftestArchEvent &probe) {

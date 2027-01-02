@@ -244,6 +244,11 @@ class DiffArchEvent extends ArchEvent with DifftestBundle {
   override val desiredCppName: String = "event"
 }
 
+// The index preserves the order of packets emitted together by one hart.
+class DiffTraceExt extends TraceExtPacket with DifftestBundle with DifftestWithIndex {
+  override val desiredCppName: String = "trace_ext"
+}
+
 class DiffInstrCommit(nPhyRegs: Int = 32) extends InstrCommit(nPhyRegs) with DifftestBundle with DifftestWithIndex {
   override val desiredCppName: String = "commit"
   override def fpgaFilterElems: Seq[String] =

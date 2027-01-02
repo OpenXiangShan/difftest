@@ -148,6 +148,12 @@ int InstrCommitChecker::check(const DifftestInstrCommit &probe) {
   // MMIO accessing should not be a branch or jump, just +2/+4 to get the next pc
   // to skip the checking of an instruction, just copy the reg state to reference design
   if (probe.skip || (DEBUG_MODE_SKIP(probe.valid, probe.pc, probe.inst))) {
+#ifdef CONFIG_DIFFTEST_TRACEEXT
+    // Record the skipped instruction's PC and size before skip_one advances the reference.
+    if (!proxy->capture_trace_ext(RefTraceExtEvent::Skip, state->coreid, probe.isRVC ? 2 : 4)) {
+      return STATE_ERROR;
+    }
+#endif // CONFIG_DIFFTEST_TRACEEXT
     // We use the physical register file to get wdata
     proxy->skip_one(probe.isRVC, (probe.rfwen && probe.wdest != 0), probe.fpwen, probe.vecwen, probe.wdest,
                     commit_data);
@@ -158,6 +164,12 @@ int InstrCommitChecker::check(const DifftestInstrCommit &probe) {
   // when there's a fused instruction, let proxy execute more instructions.
   for (int j = 0; j < probe.nFused + 1; j++) {
     proxy->ref_exec(1);
+#ifdef CONFIG_DIFFTEST_TRACEEXT
+    // Each instruction in a fused commit generates a separate reference event.
+    if (!proxy->capture_trace_ext(RefTraceExtEvent::Retire, state->coreid)) {
+      return STATE_ERROR;
+    }
+#endif // CONFIG_DIFFTEST_TRACEEXT
 #ifdef CONFIG_DIFFTEST_SQUASH
     state->commit_stamp = (state->commit_stamp + 1) % CONFIG_DIFFTEST_SQUASH_STAMPSIZE;
     for (auto checker: op_checkers) { // check stamp-aligned operations after each instruction
