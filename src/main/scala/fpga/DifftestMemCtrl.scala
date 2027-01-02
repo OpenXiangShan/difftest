@@ -20,12 +20,18 @@ import chisel3.util._
 import difftest.DifftestMemIO
 import difftest.common.{AXI4Bundle, AXI4Stream}
 
+object H2CSparse {
+  val TagRaw = 0x48324352L // H2CR
+  val TagZero = 0x4832435aL // H2CZ
+  val PageBytes = 4096
+}
+
 private object MemLoaderState extends ChiselEnum {
-  val sIdle, sReadPayload, sSetup, sAddr, sData, sResp, sDone, sError = Value
+  val sIdle, sReadHeader, sReadPayload, sSetup, sAddr, sData, sResp, sDone, sError = Value
 }
 
 private object MemLoaderMode extends ChiselEnum {
-  val mInit, mLinear = Value
+  val mInit, mLinear, mSparse = Value
 }
 
 class AsyncClockFIFO[T <: Data](gen: T, depth: Int, bankWidth: Int = 0) extends Module {
@@ -123,6 +129,7 @@ class AsyncClockFIFO[T <: Data](gen: T, depth: Int, bankWidth: Int = 0) extends 
 }
 
 private[fpga] class MemLoader(axiType: AXI4Bundle, axisWidth: Int, baseAddr: BigInt) extends Module {
+  import H2CSparse._
   import MemLoaderMode._
   import MemLoaderState._
 
@@ -130,13 +137,14 @@ private[fpga] class MemLoader(axiType: AXI4Bundle, axisWidth: Int, baseAddr: Big
   private val dataWidth = axiType.dataWidth
   private val axisBytes = axisWidth / 8
   private val beatBytes = dataWidth / 8
-  require(axisWidth >= 64 && axisWidth % 8 == 0 && isPow2(axisBytes) && 4096 % axisBytes == 0)
-  require(dataWidth % 64 == 0 && isPow2(beatBytes) && axisWidth % dataWidth == 0 && 4096 % beatBytes == 0)
+  require(axisWidth >= 64 && axisWidth % 8 == 0 && isPow2(axisBytes) && PageBytes % axisBytes == 0)
+  require(dataWidth % 64 == 0 && isPow2(beatBytes) && axisWidth % dataWidth == 0 && PageBytes % beatBytes == 0)
   require(baseAddr >= 0 && baseAddr < (BigInt(1) << addrWidth) && baseAddr % beatBytes == 0)
 
   val io = IO(new Bundle {
     val memInit = Input(Bool())
     val memH2C = Input(Bool())
+    val memH2CSparse = Input(Bool())
     val seed = Input(UInt(32.W))
     val ramSizeMB = Input(UInt(32.W))
     val h2cSizeMB = Input(UInt(32.W))
@@ -149,7 +157,7 @@ private[fpga] class MemLoader(axiType: AXI4Bundle, axisWidth: Int, baseAddr: Big
 
   private val beatShift = log2Ceil(beatBytes)
   private val wordsPerBeat = dataWidth / 64
-  private val beatsPer4KB = 4096 / beatBytes
+  private val beatsPer4KB = PageBytes / beatBytes
   private val maxBurstBeats = beatsPer4KB.min(256)
   private val chunksPerAxis = axisWidth / dataWidth
   private val maxAddrBytes = (BigInt(1) << addrWidth) - baseAddr
@@ -194,7 +202,7 @@ private[fpga] class MemLoader(axiType: AXI4Bundle, axisWidth: Int, baseAddr: Big
   io.axiBusy := inAxiTxn
   io.status := Mux(state === sError, 3.U(2.W), Mux(state === sDone, 2.U(2.W), 0.U(2.W)))
   // Drain rejected H2C transfers so the host can finish write() and poll the error.
-  fifo.io.deq.ready := activeReq && (state === sReadPayload || (state === sError && !isInit))
+  fifo.io.deq.ready := activeReq && (state === sReadHeader || state === sReadPayload || (state === sError && !isInit))
 
   private def nextBurstBeats(availPayload: UInt): UInt = {
     val beatsTo4KB = if (beatsPer4KB == 1) 1.U else beatsPer4KB.U - addr.pad(12)(11, beatShift)
@@ -229,7 +237,7 @@ private[fpga] class MemLoader(axiType: AXI4Bundle, axisWidth: Int, baseAddr: Big
   }.otherwise {
     switch(state) {
       is(sIdle) {
-        mode := Mux(io.memInit, mInit, mLinear)
+        mode := Mux(io.memInit, mInit, Mux(io.memH2CSparse, mSparse, mLinear))
         addr := baseAddr.U
         totalBeatsLeft := totalBeats
         cmdBeatsLeft := totalBeats
@@ -249,7 +257,23 @@ private[fpga] class MemLoader(axiType: AXI4Bundle, axisWidth: Int, baseAddr: Big
         }.elsewhen(reqSizeMB === 0.U) {
           state := sDone
         }.otherwise {
-          state := sReadPayload
+          state := Mux(io.memH2CSparse, sReadHeader, sReadPayload)
+        }
+      }
+      is(sReadHeader) {
+        when(fifo.io.deq.fire) {
+          val tag = fifo.io.deq.bits(31, 0)
+          val pages = fifo.io.deq.bits(63, 32)
+          val isRaw = tag === TagRaw.U
+          val isZero = tag === TagZero.U
+          val cmdBeats = (pages << (12 - beatShift)).asUInt
+          when((isRaw || isZero) && pages =/= 0.U && cmdBeats <= totalBeatsLeft) {
+            cmdBeatsLeft := cmdBeats
+            zeroData := isZero
+            state := Mux(isZero, sSetup, sReadPayload)
+          }.otherwise {
+            state := sError
+          }
         }
       }
       is(sReadPayload) {
@@ -301,6 +325,8 @@ private[fpga] class MemLoader(axiType: AXI4Bundle, axisWidth: Int, baseAddr: Big
             cmdBeatsLeft := cmdBeatsLeft - burstBeats
             when(totalBeatsLeft === burstBeats) {
               state := sDone
+            }.elsewhen(mode === mSparse && cmdBeatsLeft === burstBeats) {
+              state := sReadHeader
             }.elsewhen(needsPayload && payloadBeatsLeft === 0.U) {
               state := sReadPayload
             }.otherwise {
@@ -376,6 +402,7 @@ class DifftestMemCtrl(
   private val memSrcCPU = io.ctrl.memCPU && !memSrcLoader
   loader.io.memInit := io.ctrl.memInit
   loader.io.memH2C := io.ctrl.memH2C
+  loader.io.memH2CSparse := io.ctrl.memH2CSparse
   loader.io.seed := io.ctrl.seed
   loader.io.ramSizeMB := io.ctrl.ramSizeMB
   loader.io.h2cSizeMB := io.ctrl.h2cSizeMB
