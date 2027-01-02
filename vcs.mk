@@ -135,8 +135,10 @@ else
 	@$(MAKE) vcs-build
 endif # PGO_WORKLOAD
 
+VCS_RTL_INPUT = $(if $(wildcard $(RTL_DIR)/verification/define.sv),-F $(RTL_DIR)/sim.f,$(SIM_TOP_V))
+
 vcs-build:
-	$(VCS) $(VCS_FLAGS) $(SIM_TOP_V) $(VCS_CXXFILES) $(VCS_VFILES)
+	$(VCS) $(VCS_FLAGS) $(VCS_RTL_INPUT) $(VCS_CXXFILES) $(VCS_VFILES)
 ifeq ($(VCS),verilator)
 	$(MAKE) -s -C $(VCS_BUILD_DIR) -f V$(VCS_TOP).mk
 endif

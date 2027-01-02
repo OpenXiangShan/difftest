@@ -87,6 +87,50 @@ GEN_VSRC_DIR = $(BUILD_DIR)/generated-src
 VSRC_DIR   = $(abspath ./src/test/vsrc/common)
 SIM_VSRC = $(shell find $(VSRC_DIR) -name "*.v" -or -name "*.sv")
 
+# Macro-controlled layer selection when RTL_DIR was emitted with
+# --default-layer-specialization=none (verification/define.sv + sim.f present).
+# Supported LAYERS values: none, or comma-separated keys below (case-insensitive).
+# Note: when SimTop.sv uses a layered DiffTest Gateway, `difftest` (or `all`) must be enabled.
+LAYERS ?= $(if $(filter 1,$(SYNTHESIS)),none,all)
+LAYER_MACRO_MAP := \
+  all:LAYER_ALL \
+  verification:LAYER_VERIFICATION \
+  assert:LAYER_ASSERT \
+  assume:LAYER_ASSUME \
+  cover:LAYER_COVER \
+  debug:LAYER_DEBUG \
+  difftest:LAYER_DIFFTEST \
+  chiseldb:LAYER_CHISELDB \
+  db:LAYER_CHISELDB \
+  log:LAYER_LOG \
+  perf:LAYER_PERF
+
+LAYER_KNOWN_MACROS := $(foreach entry,$(LAYER_MACRO_MAP),$(word 2,$(subst :, ,$(entry))))
+LAYER_EXPLICIT_FLAGS := $(addprefix +define+,$(LAYER_KNOWN_MACROS)) $(addprefix -D,$(LAYER_KNOWN_MACROS))
+
+ifneq ($(wildcard $(RTL_DIR)/verification/define.sv),)
+ifeq ($(filter $(LAYER_EXPLICIT_FLAGS),$(SIM_VFLAGS) $(PLDM_EXTRA_MACRO)),)
+LAYER_TOKENS := $(filter-out none,$(shell printf '%s' "$(LAYERS)" | tr 'A-Z,' 'a-z '))
+LAYER_SELECTED_MACROS := $(strip $(foreach tok,$(LAYER_TOKENS),$(patsubst $(tok):%,%,$(filter $(tok):%,$(LAYER_MACRO_MAP)))))
+LAYER_UNKNOWN_TOKENS := $(strip $(foreach tok,$(LAYER_TOKENS),$(if $(filter $(tok):%,$(LAYER_MACRO_MAP)),,$(tok))))
+ifneq ($(LAYER_UNKNOWN_TOKENS),)
+$(error Unknown LAYERS option(s): $(LAYER_UNKNOWN_TOKENS) (supported: none $(foreach entry,$(LAYER_MACRO_MAP),$(word 1,$(subst :, ,$(entry))))))
+endif
+ifneq ($(LAYER_SELECTED_MACROS),)
+SIM_VFLAGS += $(addprefix +define+,$(LAYER_SELECTED_MACROS))
+endif
+endif
+ifeq ($(filter clean %-clean format %-format design-compile,$(MAKECMDGOALS)),)
+ifneq ($(wildcard $(SIM_TOP_V)),)
+ifneq ($(shell grep -q 'verification_debug_diffTest' $(SIM_TOP_V) && echo 1),)
+ifeq ($(filter +define+LAYER_ALL -DLAYER_ALL +define+LAYER_DIFFTEST -DLAYER_DIFFTEST,$(SIM_VFLAGS) $(PLDM_EXTRA_MACRO)),)
+$(error Layered $(notdir $(SIM_TOP_V)) references verification_debug_diffTest (LAYERS=$(LAYERS)); include 'difftest' (or 'all') in LAYERS, or regenerate RTL without DiffTest (e.g. --disable-always-basic-diff or DISABLE_LAYERS=1))
+endif
+endif
+endif
+endif
+endif
+
 ifneq ($(NUM_CORES),)
 SIM_CXXFLAGS += -DNUM_CORES=$(NUM_CORES)
 endif

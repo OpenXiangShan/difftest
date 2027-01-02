@@ -19,10 +19,11 @@ package difftest
 import chisel3._
 import chisel3.experimental.prefix
 import chisel3.experimental.dataview._
+import chisel3.probe.{define, read, Probe, ProbeValue}
 import chisel3.reflect.DataMirror
 import difftest.common._
 import difftest.fpga.{DifftestFpgaHost, HostCtrlIO}
-import difftest.gateway.Gateway
+import difftest.gateway.{Gateway, GatewayResult}
 
 class DifftestTopIO extends Bundle {
   val exit = Output(UInt(64.W))
@@ -79,6 +80,9 @@ trait HasDiffTestInterfaces extends ImplicitClock with ImplicitReset { this: Raw
   def cpuName: Option[String] = None
   private[difftest] def resolvedCpuName: String = cpuName.getOrElse(getClass.getName.split("\\.").last)
 
+  // Construct these ports in the DUT, after its event producers have elaborated.
+  private[difftest] var gatewayPorts: Option[LayeredGateway] = None
+
   private[difftest] def dutClock = implicitClock
   private[difftest] def dutReset = implicitReset
   private[difftest] def dutIOs: Seq[(String, Data)] = {
@@ -87,7 +91,7 @@ trait HasDiffTestInterfaces extends ImplicitClock with ImplicitReset { this: Raw
     }
     def memPortFilter(data: Data): Boolean = memPorts.contains(data) && DifftestModule.isFPGA
     def portFilter(port: (String, Data)): Boolean = {
-      memPortFilter(port._2) ||
+      DataMirror.hasProbeTypeModifier(port._2) || memPortFilter(port._2) ||
       port._1.contains("bore") || // Internal port created by BoringUtils, connected to difftest only
       (port._2 match {
         case u: UARTIO => true // UART port for simulation framework, connected to difftest only
@@ -116,17 +120,49 @@ trait HasDiffTestInterfaces extends ImplicitClock with ImplicitReset { this: Raw
   def difftestFpgaIO: Option[DifftestFpgaIO] = None
 }
 
+private[difftest] class LayeredGateway(target: layer.Layer, name: String, clock: Clock, reset: Reset) {
+  val step = IO(Output(Probe(UInt(64.W), target)))
+
+  layer.block(target) {
+    // The endpoint's internal assertions belong to this same layer.
+    // RawModule DUTs (e.g. LazyRawModuleImp) have no implicit clock/reset outside instantiate().
+    val result = withClockAndReset(clock, reset.asBool) {
+      layer.elideBlocks { DifftestModule.collect(name) }
+    }
+    val steps = Wire(UInt(64.W))
+    steps := result.step.get
+    define(step, ProbeValue(steps))
+  }
+}
+
 // Top-level module for DiffTest simulation. Will be created by DifftestModule.top
-class SimTop[T <: RawModule with HasDiffTestInterfaces](cpuGen: => T, modPrefix: Option[String]) extends Module {
+class SimTop[T <: RawModule with HasDiffTestInterfaces](
+  cpuGen: => T,
+  modPrefix: Option[String],
+  gatewayLayer: Option[layer.Layer] = None,
+) extends Module {
   override def desiredName: String = modPrefix.getOrElse("") + super.desiredName
-  val cpu = Module(cpuGen)
+  gatewayLayer.foreach(_ => Gateway.checkLayerSupport())
+  val cpu = gatewayLayer.filter(_ => Gateway.needsEndpoint) match {
+    case None => Module(cpuGen)
+    case Some(target) =>
+      layer.enable(target)
+      Gateway.withLayer(target) {
+        Module {
+          val dut = cpuGen
+          dut.gatewayPorts = Some(new LayeredGateway(target, dut.resolvedCpuName, dut.dutClock, dut.dutReset))
+          dut
+        }
+      }
+  }
   cpu.dutClock := clock
 
   val cpuName = cpu.resolvedCpuName
   val fpgaHostReset = WireInit(false.B)
   val fpgaDiffEnable = WireInit(true.B)
-  val gateway = withReset(reset.asBool || fpgaHostReset) {
-    DifftestModule.collect(cpuName)
+  val gateway = cpu.gatewayPorts match {
+    case Some(ports) => GatewayResult(step = Some(read(ports.step)))
+    case None        => withReset(reset.asBool || fpgaHostReset) { DifftestModule.collect(cpuName) }
   }
 
   // IO: difftest_*

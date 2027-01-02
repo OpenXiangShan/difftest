@@ -110,8 +110,32 @@ $(GRHSIM_FILELIST): grhsim-force $(SIM_TOP_V)
 	@cmp -s $@.tmp $@ && rm $@.tmp || mv $@.tmp $@
 
 GRHSIM_INPUTS := $(GRHSIM_RTL) $(GRHSIM_FILELIST) $(sort $(SIM_VSRC))
-GRHSIM_SOURCES := $(sort $(SIM_VSRC)) -F $(GRHSIM_FILELIST)
+GRHSIM_SOURCES := $(sort $(SIM_VSRC)) $(if $(wildcard $(RTL_DIR)/verification/define.sv),-F $(RTL_DIR)/sim.f,-F $(GRHSIM_FILELIST))
 else ifeq ($(CHISEL_TARGET),chirrtl)
+GRHSIM_LAYER_MAP := \
+  all:Verification.* \
+  verification:Verification \
+  assert:Verification.Assert \
+  assume:Verification.Assume \
+  cover:Verification.Cover \
+  debug:Verification.Debug \
+  difftest:Verification.Debug.DiffTest \
+  chiseldb:Verification.Debug.ChiselDB \
+  db:Verification.Debug.ChiselDB \
+  log:Verification.Debug.Log \
+  perf:Verification.Debug.Perf
+
+ifeq ($(strip $(GRHSIM_FIRRTL_LAYERS)),)
+ifneq ($(filter command environment,$(firstword $(origin LAYERS))),)
+GRHSIM_LAYER_TOKENS := $(filter-out none,$(shell printf '%s' "$(LAYERS)" | tr 'A-Z,' 'a-z '))
+GRHSIM_LAYER_UNKNOWN := $(strip $(foreach tok,$(GRHSIM_LAYER_TOKENS),$(if $(filter $(tok):%,$(GRHSIM_LAYER_MAP)),,$(tok))))
+ifneq ($(GRHSIM_LAYER_UNKNOWN),)
+$(error Unknown LAYERS option(s): $(GRHSIM_LAYER_UNKNOWN) (supported: none $(foreach entry,$(GRHSIM_LAYER_MAP),$(word 1,$(subst :, ,$(entry))))))
+endif
+GRHSIM_FIRRTL_LAYERS := $(strip $(foreach tok,$(GRHSIM_LAYER_TOKENS),$(patsubst $(tok):%,%,$(filter $(tok):%,$(GRHSIM_LAYER_MAP)))))
+endif
+endif
+
 GRHSIM_INPUTS := $(RTL_DIR)/$(SIM_TOP).fir $(sort $(SIM_VSRC))
 GRHSIM_SOURCES := $(foreach layer,$(GRHSIM_FIRRTL_LAYERS),--firrtl-layer $(layer)) $(GRHSIM_INPUTS)
 else

@@ -17,6 +17,8 @@ package difftest.gateway
 
 import chisel3._
 import chisel3.util._
+import chisel3.probe.{define, Probe, ProbeValue}
+import scala.util.DynamicVariable
 import difftest._
 import difftest.common.DifftestWiring
 import difftest.util.Delayer
@@ -168,6 +170,21 @@ object Gateway {
   private val instanceWithDelay = ListBuffer.empty[(DifftestBundle, Int)]
   private var config = GatewayConfig()
 
+  // Active verification layer for Gateway probes; None keeps traditional DifftestWiring.
+  private val activeLayer = new DynamicVariable[Option[layer.Layer]](None)
+
+  private[difftest] def checkLayerSupport(): Unit =
+    require(
+      !config.hasClockGate && !config.traceLoad && !config.isGSIM,
+      "Layered Gateway does not support clock-gated (FPGA/Batch/Delta), trace load or GSIM modes; pass --disable-layers",
+    )
+
+  private[difftest] def withLayer[T](target: layer.Layer)(body: => T): T = {
+    checkLayerSupport()
+    activeLayer.withValue(Some(target))(body)
+  }
+
+  private[difftest] def needsEndpoint: Boolean = config.needEndpoint
   def isFPGA: Boolean = config.isFPGA
   def isGSIM: Boolean = config.isGSIM
   def hostAxisBytes: Int = config.hostAxisBytes
@@ -215,7 +232,17 @@ object Gateway {
     dontTouch(bundle)
     if (!config.traceLoad) {
       if (config.needEndpoint) {
-        val packed = WireInit(UInt(bundle.getWidth.W), bundle.asUInt)
+        val packed = activeLayer.value match {
+          case Some(target) =>
+            val event =
+              IO(Output(Probe(UInt(bundle.getWidth.W), target))).suggestName(s"gateway_${instanceWithDelay.length}")
+            layer.block(target) {
+              define(event, ProbeValue(WireInit(UInt(bundle.getWidth.W), bundle.asUInt)))
+            }
+            event
+          case None =>
+            WireInit(UInt(bundle.getWidth.W), bundle.asUInt)
+        }
         DifftestWiring.addSource(packed, s"gateway_${instanceWithDelay.length}", config.hierarchicalWiring)
       } else {
         val control = WireInit(0.U.asTypeOf(new GatewaySinkControl(config)))

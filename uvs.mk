@@ -44,10 +44,7 @@ UVS_CXXFILES  = $(SIM_CXXFILES) $(shell find $(UVS_CSRC_DIR) -name "*.cpp")
 UVS_CXXFLAGS  = $(SIM_CXXFLAGS) -I$(UVS_CSRC_DIR) -DNUM_CORES=$(NUM_CORES)
 UVS_LDFLAGS   = $(SIM_LDFLAGS) -lpthread -ldl
 
-# DiffTest support
-ifneq ($(NO_DIFF),1)
-UVS_FLAGS    += +define+DIFFTEST
-endif
+UVS_FLAGS     = $(SIM_VFLAGS)
 
 ifeq ($(RELEASE),1)
 UVS_FLAGS    += +define+SNPS_FAST_SIM_FFV +define+USE_RF_DEBUG
@@ -58,17 +55,6 @@ ifeq ($(WORKLOAD_SWITCH),1)
 UVS_FLAGS    += +define+ENABLE_WORKLOAD_SWITCH
 endif
 
-ifeq ($(SYNTHESIS), 1)
-UVS_FLAGS    += +define+SYNTHESIS +define+TB_NO_DPIC
-else
-ifeq ($(DISABLE_DIFFTEST_RAM_DPIC), 1)
-UVS_FLAGS    += +define+DISABLE_DIFFTEST_RAM_DPIC
-endif
-ifeq ($(DISABLE_DIFFTEST_FLASH_DPIC), 1)
-UVS_FLAGS    += +define+DISABLE_DIFFTEST_FLASH_DPIC
-endif
-endif
-
 # if usdb is considered
 # CONSIDER_USDB ?= 0
 ifeq ($(CONSIDER_USDB),1)
@@ -77,7 +63,7 @@ EXTRA = +define+CONSIDER_USDB
 endif
 
 
-UVS_FLAGS += -timescale 1ns/1ns -sv -ddb -debug all -lint 126013 -logfile uvs_compile.log
+UVS_FLAGS += -top $(UVS_TOP) -timescale 1ns/1ns -sv -ddb -debug all -lint 126013 -logfile uvs_compile.log
 UVS_FLAGS += +define+UVS
 
 ifeq ($(ENABLE_XPROP),1)
@@ -114,8 +100,9 @@ UVS_FLAGS += $(UVS_EXTRA_OPTS)
 
 UVS_VSRC_DIR = $(abspath ./src/test/vsrc/vcs)
 UVS_VFILES   = $(SIM_VSRC) $(shell find $(UVS_VSRC_DIR) -name "*.v" -or -name "*.sv")
+UVS_RTL_INPUT = $(if $(wildcard $(RTL_DIR)/verification/define.sv),-F $(RTL_DIR)/sim.f,$(SIM_TOP_V))
 $(UVS_TARGET): $(SIM_TOP_V) $(UVS_CXXFILES) $(UVS_VFILES)
-	$(UVS) $(UVS_FLAGS) $(SIM_TOP_V) $(UVS_CXXFILES) $(UVS_VFILES)
+	$(UVS) $(UVS_FLAGS) $(UVS_RTL_INPUT) $(UVS_CXXFILES) $(UVS_VFILES)
 
 uvsim: $(UVS_TARGET)
 

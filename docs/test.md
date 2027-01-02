@@ -98,11 +98,11 @@ Key runtime options:
 Tested with [GRHSIM v0.2.0](https://github.com/Wolf-Tungsten/grhsim/releases/tag/v0.2.0) and Clang 22.1.2. Put `grhsim` and a recent Clang with wide `_BitInt` support on `PATH`. From XiangShan, use the regular DPI-C configuration and a clean build directory when switching designs or simulators. For Kunminghu V3, select the assertion layer and its parent performance counters.
 
 ```bash
-make emu -j8 GRHSIM=1 CHISEL_TARGET=chirrtl GRHSIM_FIRRTL_LAYERS=Verification.Assert WITH_CHISELDB=0 WITH_CONSTANTIN=0
+make emu -j8 GRHSIM=1 CHISEL_TARGET=chirrtl GRHSIM_FIRRTL_LAYERS="Verification.Assert Verification.Debug.*" WITH_CHISELDB=0 WITH_CONSTANTIN=0
 ./build/emu -i "$WORKLOAD" --diff "$REF_SO"
 ```
 
-`GRHSIM_FIRRTL_LAYERS` accepts space-separated paths. Omit it for designs without layers. Set `WITH_DRAMSIM3=1` and export `DRAMSIM3_HOME` to use DRAMsim3.
+`GRHSIM_FIRRTL_LAYERS` accepts space-separated paths (e.g. `Verification.Assert Verification.Debug.*` for layered XiangShan, or `LAYERS=assert,difftest` when `GRHSIM_FIRRTL_LAYERS` is unset). Omit both for designs without layers. Set `WITH_DRAMSIM3=1` and export `DRAMSIM3_HOME` to use DRAMsim3.
 
 `make emu-mk GRHSIM=1` stops after C++ generation. DiffTest passes `build/rtl/SimTop.fir`, its common Verilog files, generated include directory and simulation defines to one `grhsim` invocation. Add external SV files, directories or file lists with `RTL_INCLUDE`. The emitted Makefile builds the model archive under `build/grhsim-compile/model`. DiffTest tracks header and library directory changes. For external `.f` lists it reruns the generator on each build so nested lists and search directories are resolved by GRHSIM.
 
