@@ -18,6 +18,7 @@
 #include "common.h"
 #include "compress.h"
 #include "elfloader.h"
+#include <algorithm>
 #include <cstring>
 #ifdef CONFIG_DIFFTEST_PERFCNT
 #include "perf.h"
@@ -34,6 +35,42 @@ CoDRAMsim3 *dram = NULL;
 #endif
 
 SimMemory *simMemory = nullptr;
+
+static bool is_zero_bytes(const uint8_t *buf, uint64_t len) {
+  static constexpr uint8_t zero_chunk[4096] = {};
+  while (len > 0) {
+    const size_t n = static_cast<size_t>(std::min<uint64_t>(len, sizeof(zero_chunk)));
+    if (memcmp(buf, zero_chunk, n) != 0)
+      return false;
+    buf += n;
+    len -= n;
+  }
+  return true;
+}
+
+void scan_sparse_memory(const void *image, uint64_t image_size, uint64_t total_size, uint64_t block_size,
+                        const std::function<void(const SparseMemoryRun &)> &on_run) {
+  assert(block_size > 0 && image_size <= total_size && on_run && (image_size == 0 || image != nullptr));
+  const auto *bytes = static_cast<const uint8_t *>(image);
+  auto block_is_zero = [&](uint64_t offset) {
+    return is_zero_bytes(bytes + offset, std::min(block_size, image_size - offset));
+  };
+
+  uint64_t start = 0;
+  bool zero = image_size == 0 || block_is_zero(0);
+  while (start < image_size) {
+    uint64_t end = start + std::min(block_size, image_size - start);
+    while (end < image_size && block_is_zero(end) == zero)
+      end += std::min(block_size, image_size - end);
+    if (zero && end == image_size)
+      end = total_size;
+    on_run({start, end - start, zero});
+    start = end;
+    zero = !zero;
+  }
+  if (start < total_size)
+    on_run({start, total_size - start, true});
+}
 
 void init_ram(const char *image, uint64_t ram_size, bool random_mem, uint32_t seed) {
   simMemory = new MmapMemory(image, ram_size, random_mem, seed);

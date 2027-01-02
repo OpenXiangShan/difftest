@@ -22,6 +22,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstring>
+#include <endian.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <fstream>
@@ -128,7 +129,7 @@ void FpgaXdma::wait_fpga_io_done(uint64_t address, const char *tag) {
       return;
     }
     if (status == 0x3) {
-      fprintf(stderr, "[fpga-host] %s failed: address range exceeds FPGA AXI address width\n", tag);
+      fprintf(stderr, "[fpga-host] %s failed: address range, H2C protocol or AXI write error\n", tag);
       exit(1);
     }
     usleep(1000);
@@ -137,59 +138,133 @@ void FpgaXdma::wait_fpga_io_done(uint64_t address, const char *tag) {
   exit(1);
 }
 
-#ifdef CONFIG_USE_XDMA_H2C
-void FpgaXdma::h2c_load_workload(const void *payload, uint64_t size) {
-  if (payload == nullptr) {
-    fprintf(stderr, "[fpga-host] H2C load requires mmap-backed memory image\n");
-    exit(-1);
-  }
-  if (size == 0) {
-    fprintf(stderr, "[fpga-host] H2C workload size must be non-zero\n");
-    exit(-1);
-  }
+void FpgaXdma::init_memory(uint64_t ram_size, uint32_t seed) {
+  const uint32_t ram_size_mb = ram_size >> 20;
+  fpga_io(HOST_IO_SEED, seed);
+  fpga_io(HOST_IO_RAM_SIZE_MB, ram_size_mb);
+  printf("[fpga-host] init mem with seed = %u, size = %uMB\n", seed, ram_size_mb);
+  const uint32_t init_mem_start = uptime();
+  fpga_io(HOST_IO_MEM_INIT, true);
+  wait_fpga_io_done(HOST_IO_MEM_INIT, seed ? "memory random init" : "memory zero init");
+  printf("[fpga-host] init mem done, elapsed = %ums\n", uptime() - init_mem_start);
+}
 
+#ifdef CONFIG_USE_XDMA_H2C
+void FpgaXdma::h2c_write(const void *data, size_t len, bool is_last) {
+  const char *buf = static_cast<const char *>(data);
 #ifdef FPGA_SIM
-  uint64_t offset = 0;
-  while (offset < size) {
-    size_t beatBytes = std::min<uint64_t>(H2C_AXIS_BYTES, size - offset);
-    char beat[H2C_AXIS_BYTES] = {};
-    memcpy(beat, reinterpret_cast<const uint8_t *>(payload) + offset, beatBytes);
-    uint64_t tkeep = beatBytes == H2C_AXIS_BYTES ? UINT64_MAX : ((1ULL << beatBytes) - 1);
-    if (xdma_sim_h2c_write(0, beat, tkeep, offset + beatBytes >= size, sizeof(beat)) != (int)sizeof(beat)) {
+  constexpr uint64_t tkeep = UINT64_MAX >> (64 - std::min<size_t>(64, H2C_AXIS_BYTES));
+  for (size_t offset = 0; offset < len; offset += H2C_AXIS_BYTES) {
+    const bool last = is_last && offset + H2C_AXIS_BYTES == len;
+    if (xdma_sim_h2c_write(0, buf + offset, tkeep, last, H2C_AXIS_BYTES) != static_cast<int>(H2C_AXIS_BYTES)) {
       fprintf(stderr, "[fpga-host] FPGA_SIM H2C shared-memory write failed\n");
       exit(-1);
     }
-    offset += beatBytes;
   }
-  printf("[fpga-host] FPGA_SIM H2C queued %" PRIu64 " bytes\n", size);
 #else
-  const char *buf = reinterpret_cast<const char *>(payload);
-  uint64_t offset = 0;
-  while (offset < size) {
-    uint64_t remaining = size - offset;
-    size_t request = std::min<uint64_t>(64ull * 1024ull * 1024ull, remaining); // 64MB per XDMA transfer
+  (void)is_last;
+  size_t offset = 0;
+  while (offset < len) {
+    const size_t request = std::min<size_t>(64u << 20, len - offset); // 64MB per transfer
     ssize_t written = relay ? relay->write(buf + offset, request) : write(xdma_h2c_fd, buf + offset, request);
     if (written < 0) {
       if (errno == EINTR) {
         continue;
       }
-      perror("[fpga-host] XDMA H2C write failed");
+      perror("[fpga-host] H2C write failed");
       exit(-1);
     }
     if (written == 0) {
-      fprintf(stderr, "[fpga-host] XDMA H2C zero write at offset=%" PRIu64 "\n", offset);
+      fprintf(stderr, "[fpga-host] H2C zero write at offset=%zu\n", offset);
       exit(-1);
     }
     offset += written;
   }
-  printf("[fpga-host] XDMA H2C queued %" PRIu64 " bytes\n", size);
 #endif // FPGA_SIM
 }
+
+void FpgaXdma::h2c_load_workload(const void *payload, uint64_t image_size, uint64_t ram_size, bool random_mem,
+                                 bool allow_sparse) {
+  constexpr size_t MiB = 1u << 20;
+  if (!payload || !image_size || ram_size < image_size || image_size % MiB || ram_size % MiB) {
+    fprintf(stderr, "[fpga-host] H2C requires a non-empty image fitting in RAM and MiB-aligned sizes\n");
+    exit(EXIT_FAILURE);
+  }
+  const bool use_sparse = allow_sparse && ((fpga_io_read(HOST_IO_MEM_H2C) & HOST_IO_MEM_H2C_CAP_SPARSE) != 0);
+  if (!use_sparse && !random_mem && ram_size > image_size)
+    init_memory(ram_size, 0);
+
+  const uint64_t total_bytes = (use_sparse && !random_mem) ? ram_size : image_size;
+  printf("[fpga-host] H2C workload size: %" PRIu64 " bytes (%" PRIu64 "MB)\n", image_size, image_size >> 20);
+  const uint32_t h2c_start = uptime();
+  fpga_io(HOST_IO_RAM_SIZE_MB, static_cast<uint32_t>(ram_size >> 20));
+  fpga_io(HOST_IO_H2C_SIZE_MB, static_cast<uint32_t>(total_bytes >> 20));
+  fpga_io(HOST_IO_MEM_H2C, HOST_IO_MEM_H2C_ENABLE | (use_sparse ? HOST_IO_MEM_H2C_SPARSE : 0u));
+
+  uint64_t queued = 0;
+  uint64_t runs = 0;
+  uint64_t zero_bytes = 0;
+  if (use_sparse) {
+    static_assert(H2C_AXIS_BYTES >= 8 && H2C_AXIS_BYTES % 4 == 0 && 4096 % H2C_AXIS_BYTES == 0,
+                  "H2C_AXIS_BYTES must be >= 8, 4-byte aligned, and divide 4096");
+    constexpr uint32_t TAG_RAW = 0x48324352u, TAG_ZERO = 0x4832435au;
+    constexpr size_t PAGE_BYTES = 4096, STAGE_BYTES = 4u << 20;
+    const auto *image = static_cast<const uint8_t *>(payload);
+    std::vector<uint8_t> stage;
+    stage.reserve(STAGE_BYTES);
+    auto flush = [&](bool last) {
+      h2c_write(stage.data(), stage.size(), last);
+      stage.clear();
+    };
+    auto append = [&](const void *data, size_t len) {
+      const auto *bytes = static_cast<const uint8_t *>(data);
+      queued += len;
+      if (!stage.empty() && stage.size() + len > STAGE_BYTES)
+        flush(false);
+      // Keep the final full block staged so only flush(true) marks the last beat.
+      while (len > STAGE_BYTES) {
+        h2c_write(bytes, STAGE_BYTES, false);
+        bytes += STAGE_BYTES;
+        len -= STAGE_BYTES;
+      }
+      stage.insert(stage.end(), bytes, bytes + len);
+    };
+
+    scan_sparse_memory(payload, image_size, total_bytes, PAGE_BYTES, [&](const SparseMemoryRun &run) {
+      const uint64_t pages = run.length / PAGE_BYTES;
+      if (pages > UINT32_MAX) {
+        fprintf(stderr, "[fpga-host] H2C run exceeds 32-bit page count\n");
+        exit(EXIT_FAILURE);
+      }
+      const uint32_t header[H2C_AXIS_BYTES / sizeof(uint32_t)] = {htole32(run.is_zero ? TAG_ZERO : TAG_RAW),
+                                                                  htole32(static_cast<uint32_t>(pages))};
+      append(header, sizeof(header));
+      if (run.is_zero)
+        zero_bytes += run.length;
+      else
+        append(image + run.offset, run.length);
+      ++runs;
+    });
+    flush(true);
+  } else {
+    h2c_write(payload, image_size, true);
+    queued = image_size;
+  }
+#ifdef FPGA_SIM
+  printf("[fpga-host] FPGA_SIM H2C queued %" PRIu64 " bytes", queued);
 #else
-void FpgaXdma::h2c_load_workload(const void *payload, uint64_t size) {
-  (void)payload;
-  (void)size;
-  fprintf(stderr, "[fpga-host] XDMA H2C workload support is disabled (CONFIG_USE_XDMA_H2C=0)\n");
+  printf("[fpga-host] H2C queued %" PRIu64 " bytes", queued);
+#endif
+  if (use_sparse)
+    printf(" (sparse: %.1f/%.0fMB, %" PRIu64 " runs, zero=%.0fMB)", queued / double(MiB), total_bytes / double(MiB),
+           runs, zero_bytes / double(MiB));
+  printf("\n");
+  wait_fpga_io_done(HOST_IO_MEM_H2C, use_sparse ? "memory sparse H2C load" : "memory H2C load");
+  printf("[fpga-host] H2C load done, elapsed = %ums\n", uptime() - h2c_start);
+}
+#else
+void FpgaXdma::h2c_load_workload(const void *, uint64_t, uint64_t, bool, bool) {
+  fprintf(stderr, "[fpga-host] H2C workload support is disabled (CONFIG_USE_XDMA_H2C=0)\n");
 }
 #endif // CONFIG_USE_XDMA_H2C
 

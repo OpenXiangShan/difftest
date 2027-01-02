@@ -53,6 +53,10 @@
 #define HOST_IO_ILA_BASE_HI      0x38
 #define HOST_IO_ILA_SIZE         0x3c
 
+#define HOST_IO_MEM_H2C_ENABLE     (1u << 0)
+#define HOST_IO_MEM_H2C_SPARSE     (1u << 2)
+#define HOST_IO_MEM_H2C_CAP_SPARSE (1u << 31)
+
 #define DMA_PACKGE_NUM 8
 // DMA_PADDING (packge_idx(1) + difftest_data) send width to be calculated by mod up
 #define DMA_PACKGE_LEN (CONFIG_DIFFTEST_BATCH_BYTELEN + 1)
@@ -148,8 +152,9 @@ public:
     return device_read(false, address);
   }
 
-  void wait_fpga_io_done(uint64_t address, const char *tag) override;
-  void h2c_load_workload(const void *payload, uint64_t size) override;
+  void init_memory(uint64_t ram_size, uint32_t seed) override;
+  void h2c_load_workload(const void *payload, uint64_t image_size, uint64_t ram_size, bool random_mem,
+                         bool allow_sparse = true) override;
 
 private:
   // Main and parser stop this pipeline; receivers observe the same flag.
@@ -162,6 +167,8 @@ private:
 
   void device_write(bool is_bypass, const char *workload, uint64_t addr, uint64_t value);
   uint32_t device_read(bool is_bypass, uint64_t addr);
+  void wait_fpga_io_done(uint64_t address, const char *tag);
+  void h2c_write(const void *data, size_t len, bool is_last);
 
 #ifdef USE_THREAD_MEMPOOL
   bool (*packet_idle)() = nullptr;

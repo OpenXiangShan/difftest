@@ -96,6 +96,7 @@ struct CommonArgs {
   bool enable_diff = true;
 #ifdef FPGA_HOST
   bool enable_link = true;
+  bool sparse_h2c = true;
   bool xdma_batch_read = false;
   uint32_t ila_size = 0;
   const char *take_cpt = nullptr;

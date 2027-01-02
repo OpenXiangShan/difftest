@@ -33,7 +33,7 @@ import difftest.common.AXI4LiteBundle
   *   - 0x1c: HOST_IO_RAM_SIZE_MB
   *   - 0x20: HOST_IO_MEM_INIT
   *   - 0x24: HOST_IO_MEM_CPU
-  *   - 0x28: HOST_IO_MEM_H2C
+  *   - 0x28: HOST_IO_MEM_H2C (W: [0] enable, R: [1:0] status, R/W: [2] sparse, R: [31] sparse capable)
   *   - 0x2c: HOST_IO_H2C_SIZE_MB
   *   - 0x30: HOST_IO_CPU_AXI_DELAY
   *   - 0x34: HOST_IO_ILA_BASE_LO
@@ -51,6 +51,7 @@ class HostCtrlIO extends Bundle {
 class HostMemCtrlIO extends Bundle {
   val memInit = Output(Bool())
   val memH2C = Output(Bool())
+  val memH2CSparse = Output(Bool())
   val memCPU = Output(Bool())
   val seed = Output(UInt(32.W))
   val ramSizeMB = Output(UInt(32.W))
@@ -64,7 +65,7 @@ private object HostConfigReg extends Enumeration {
     MemH2C, H2CSizeMB, CpuAXIDelay, IlaBaseLo, IlaBaseHi, IlaSize = Value
 }
 
-class HostConfigBar(val addrWidth: Int = 32, val dataWidth: Int = 32) extends Module {
+class HostConfigBar(val addrWidth: Int = 32, val dataWidth: Int = 32, val hasMemCtrl: Boolean = true) extends Module {
   require(dataWidth == 32, "HostConfigBar currently models a 32-bit AXI-Lite BAR")
 
   val io = IO(new Bundle {
@@ -94,6 +95,7 @@ class HostConfigBar(val addrWidth: Int = 32, val dataWidth: Int = 32) extends Mo
   io.hostCtrl.squashMaxFused := regfile(HostConfigReg.SquashMaxFused.id)(7, 0)
   io.memCtrl.memInit := regfile(HostConfigReg.MemInit.id)(0)
   io.memCtrl.memH2C := regfile(HostConfigReg.MemH2C.id)(0)
+  io.memCtrl.memH2CSparse := regfile(HostConfigReg.MemH2C.id)(2)
   io.memCtrl.memCPU := regfile(HostConfigReg.MemCPU.id)(0)
   io.memCtrl.seed := regfile(HostConfigReg.Seed.id)
   io.memCtrl.ramSizeMB := regfile(HostConfigReg.RamSizeMB.id)
@@ -137,6 +139,12 @@ class HostConfigBar(val addrWidth: Int = 32, val dataWidth: Int = 32) extends Mo
     wstrb := io.axilite.w.bits.strb
     wValid := true.B
   }
+  when(io.memCtrl.memInit && io.memCtrl.memStatus =/= 0.U) {
+    regfile(HostConfigReg.MemInit.id) := io.memCtrl.memStatus
+  }
+  when(io.memCtrl.memH2C && io.memCtrl.memStatus =/= 0.U) {
+    regfile(HostConfigReg.MemH2C.id) := Cat(io.memCtrl.memH2CSparse, io.memCtrl.memStatus)
+  }
   when(doWrite) {
     when(writeWord < numRegs.U) {
       regfile(writeIdx) := mergeByByte(regfile(writeIdx), nextWData, nextWStrb)
@@ -164,17 +172,13 @@ class HostConfigBar(val addrWidth: Int = 32, val dataWidth: Int = 32) extends Mo
     val readWord = io.axilite.ar.bits.addr(addrWidth - 1, 2)
     val readIdx = readWord(idxBits - 1, 0)
     rData := Mux(readWord < numRegs.U, regfile(readIdx), 0.U)
+    when(readWord === HostConfigReg.MemH2C.id.U) {
+      rData := Cat(hasMemCtrl.B, regfile(HostConfigReg.MemH2C.id)(30, 0))
+    }
     arReady := false.B
     rValid := true.B
   }.elsewhen(rValid && io.axilite.r.ready) {
     arReady := true.B
     rValid := false.B
-  }
-
-  when(io.memCtrl.memInit && io.memCtrl.memStatus =/= 0.U) {
-    regfile(HostConfigReg.MemInit.id) := io.memCtrl.memStatus
-  }
-  when(io.memCtrl.memH2C && io.memCtrl.memStatus =/= 0.U) {
-    regfile(HostConfigReg.MemH2C.id) := io.memCtrl.memStatus
   }
 }

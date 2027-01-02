@@ -183,7 +183,6 @@ void fpga_init() {
     fprintf(stderr, "[fpga-host] --ram-size must be aligned to MB, got %s\n", args.ram_size);
     exit(1);
   }
-  uint32_t ram_size_mb = ram_size / (1024 * 1024);
 
 #ifdef CONFIG_DIFFTEST_FORK_REF
   if (args.take_cpt && !checkpoint_history_init(args, args.take_cpt))
@@ -228,27 +227,16 @@ void fpga_init() {
   init_device();
 
   if (args.random_mem) {
-    xdma_device->fpga_io(HOST_IO_SEED, args.seed);
-    xdma_device->fpga_io(HOST_IO_RAM_SIZE_MB, ram_size_mb);
-    printf("[fpga-host] init mem with seed = %d, size = %dMB\n", args.seed, ram_size_mb);
-    uint32_t init_mem_start = uptime();
-    xdma_device->fpga_io(HOST_IO_MEM_INIT, true);
-    xdma_device->wait_fpga_io_done(HOST_IO_MEM_INIT, "memory random init");
-    printf("[fpga-host] init mem done, elapsed = %ums\n", uptime() - init_mem_start);
+    xdma_device->init_memory(ram_size, args.seed);
   }
 
 #ifdef CONFIG_USE_XDMA_H2C
   auto *mem = dynamic_cast<MmapMemory *>(simMemory);
   assert(mem);
   uint64_t h2c_size = mem->pad_img_size(1024ull * 1024ull);
-  uint64_t h2c_size_mb = h2c_size / (1024ull * 1024ull);
-  printf("[fpga-host] H2C workload size: %" PRIu64 " bytes (%" PRIu64 "MB)\n", h2c_size, h2c_size_mb);
-  uint32_t h2c_start = uptime();
-  xdma_device->fpga_io(HOST_IO_H2C_SIZE_MB, static_cast<uint32_t>(h2c_size_mb));
-  xdma_device->fpga_io(HOST_IO_MEM_H2C, true);
-  xdma_device->h2c_load_workload(mem->as_ptr(), h2c_size);
-  xdma_device->wait_fpga_io_done(HOST_IO_MEM_H2C, "memory H2C load");
-  printf("[fpga-host] H2C load done, elapsed = %ums\n", uptime() - h2c_start);
+  // Only zero-fill beyond the image when the caller specified physical FPGA RAM size.
+  const uint64_t h2c_ram_size = (args.ram_size || args.random_mem) ? ram_size : h2c_size;
+  xdma_device->h2c_load_workload(mem->as_ptr(), h2c_size, h2c_ram_size, args.random_mem, args.sparse_h2c);
 #else // CONFIG_USE_XDMA_H2C
 #ifdef FPGA_SIM
   xdma_sim_set_workload(args.image);

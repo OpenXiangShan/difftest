@@ -171,7 +171,7 @@ object DifftestFpgaHost {
         cnt =/= 0.U
       }
       withClockAndReset(refClock, refReset || cfgReset) {
-        val cfg = Module(new HostConfigBar)
+        val cfg = Module(new HostConfigBar(hasMemCtrl = cpuMemIO.isDefined))
         cfgResetReq := cfg.io.cfgReset
         val hostCtrl = cfg.io.hostCtrl
         val host = Module(new HostEndpoint(fpgaIO.bits.getWidth, Gateway.hostAxisWidth))
