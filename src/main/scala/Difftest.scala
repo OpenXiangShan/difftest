@@ -718,8 +718,7 @@ object DifftestModule {
     extraCppMacros += s"$name $value"
   }
 
-  def collect(cpu: String): GatewayResult = {
-    val gateway = Gateway.collect()
+  private[difftest] def emitFiles(cpu: String, gateway: GatewayResult): Unit = {
     generateCppHeader(
       cpu,
       gateway.instances,
@@ -735,6 +734,11 @@ object DifftestModule {
     }
     generateVerilogHeader(cpu, gateway.vMacros)
     Profile.generateJson(cpu, cmdConfigs.toSeq, interfaces.toSeq)
+  }
+
+  def collect(cpu: String): GatewayResult = {
+    val gateway = Gateway.collect()
+    emitFiles(cpu, gateway)
     gateway
   }
 
@@ -984,7 +988,7 @@ object DifftestModule {
   }
   def generateVerilogHeader(cpu: String, macros: Seq[String]): Unit = {
     val difftestV = ListBuffer.empty[String]
-    macros.foreach(m => difftestV += s"`define $m")
+    macros.distinct.foreach(m => difftestV += s"`define $m")
     val cpu_s = cpu.replace("-", "_").replace(" ", "").toUpperCase
     difftestV += s"`define CPU_$cpu_s"
     FileControl.write(difftestV, "DifftestMacros.svh")

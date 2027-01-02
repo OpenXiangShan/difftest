@@ -18,6 +18,8 @@
 #endif
 
 #include "simulator.h"
+#include <cerrno>
+#include <cstdlib>
 
 VerilatorSim::VerilatorSim() : dut(new VSimTop) {}
 
@@ -51,52 +53,79 @@ void VerilatorSim::configure_clocks(uint32_t core_half_period, uint32_t accelera
 #ifdef CONFIG_HAS_ACCELERATOR_CLOCK
   core_clock_half_period = core_half_period;
   accelerator_clock_half_period = accelerator_half_period;
-  set_clock(0);
   set_accelerator_clock(0);
-  step();
 #endif // CONFIG_HAS_ACCELERATOR_CLOCK
+#ifdef CONFIG_HAS_SOC_ASYNC_CLOCK
+  constexpr unsigned long kMaxSocClockDiv = 100000;
+  if (const char *env_div = getenv("DIFFTEST_SOC_CLOCK_DIV")) {
+    errno = 0;
+    char *endptr = nullptr;
+    unsigned long parsed = strtoul(env_div, &endptr, 10);
+    if (errno == 0 && env_div[0] >= '0' && env_div[0] <= '9' && endptr != env_div && *endptr == '\0' && parsed >= 1 &&
+        parsed <= kMaxSocClockDiv) {
+      soc_clock_div = static_cast<uint32_t>(parsed);
+    } else {
+      printf("Invalid DIFFTEST_SOC_CLOCK_DIV='%s'; expected integer in [1, %lu]\n", env_div, kMaxSocClockDiv);
+      assert(0);
+    }
+  }
+  soc_clock_phase = 0;
+  soc_clock_level = 0;
+  set_soc_async_clock(0);
+#endif // CONFIG_HAS_SOC_ASYNC_CLOCK
+#if defined(CONFIG_HAS_ACCELERATOR_CLOCK) || defined(CONFIG_HAS_SOC_ASYNC_CLOCK)
+  set_clock(0);
+  step();
+#endif // CONFIG_HAS_ACCELERATOR_CLOCK || CONFIG_HAS_SOC_ASYNC_CLOCK
 }
 
-void VerilatorSim::half_cycle(unsigned core_clock_level) {
+bool VerilatorSim::half_cycle(unsigned core_clock_level) {
+#ifdef CONFIG_HAS_SOC_ASYNC_CLOCK
+  const bool soc_clock_toggled = ++soc_clock_phase >= soc_clock_div;
+  if (soc_clock_toggled) {
+    soc_clock_phase = 0;
+    soc_clock_level ^= 1;
+  }
+  const bool uart_posedge = soc_clock_toggled && soc_clock_level == 1;
+#else
+  const bool uart_posedge = core_clock_level == 1;
+#endif // CONFIG_HAS_SOC_ASYNC_CLOCK
 #ifdef CONFIG_HAS_ACCELERATOR_CLOCK
-  bool accelerator_edge_at_core_edge = false;
   accelerator_clock_phase += core_clock_half_period;
   while (accelerator_clock_phase >= accelerator_clock_half_period) {
     accelerator_clock_phase -= accelerator_clock_half_period;
     accelerator_clock_level ^= 1;
     set_accelerator_clock(accelerator_clock_level);
 
-    if (accelerator_clock_phase == 0) {
-      // Both clock edges occur at the same simulated time. Update both inputs
-      // before a single evaluation to avoid imposing an accelerator-first order.
-      set_clock(core_clock_level);
-      step();
-      accelerator_edge_at_core_edge = true;
-    } else {
+    // Evaluate intermediate edges now. A coincident edge shares the core evaluation below.
+    if (accelerator_clock_phase != 0) {
       step();
     }
   }
-
-  if (!accelerator_edge_at_core_edge) {
-    set_clock(core_clock_level);
-    step();
-  }
-#else
-  set_clock(core_clock_level);
-  step();
 #endif // CONFIG_HAS_ACCELERATOR_CLOCK
+  set_clock(core_clock_level);
+#ifdef CONFIG_HAS_SOC_ASYNC_CLOCK
+  if (soc_clock_toggled) {
+    set_soc_async_clock(soc_clock_level);
+  }
+#endif // CONFIG_HAS_SOC_ASYNC_CLOCK
+  step();
+  return uart_posedge;
 }
 
 void VerilatorSim::single_cycle(const std::function<void()> &memory_tick, const std::function<bool()> &should_dump,
                                 const std::function<bool()> &should_dump_full) {
-  half_cycle(1);
+  const bool uart_posedge_hi = half_cycle(1);
   if (should_dump())
     waveform_tick();
   memory_tick();
-  step_uart();
-  half_cycle(0);
+  if (uart_posedge_hi)
+    step_uart();
+  const bool uart_posedge_lo = half_cycle(0);
   if (should_dump_full())
     waveform_tick();
+  if (uart_posedge_lo)
+    step_uart();
 }
 
 void VerilatorSim::reset_cycle(bool dump) {
@@ -110,13 +139,29 @@ void VerilatorSim::reset_cycle(bool dump) {
   set_reset(0);
 }
 
-#ifdef CONFIG_HAS_ACCELERATOR_CLOCK
+#ifdef CONFIG_HAS_SOC_ASYNC_CLOCK
+size_t VerilatorSim::min_reset_cycles() const {
+  // Hold reset for at least 4 full SoC clock cycles (8 * soc_clock_div half-cycles)
+  // so synchronous-reset and multi-stage ResetGen chains in socAsyncClock flush cleanly.
+  return static_cast<size_t>(soc_clock_div) * 4;
+}
+#endif // CONFIG_HAS_SOC_ASYNC_CLOCK
+
+#if defined(CONFIG_HAS_ACCELERATOR_CLOCK) || defined(CONFIG_HAS_SOC_ASYNC_CLOCK)
 void VerilatorSim::save_extra_state(const std::function<void(void *, size_t)> &write) {
+#ifdef CONFIG_HAS_ACCELERATOR_CLOCK
   write(&accelerator_clock_phase, sizeof(accelerator_clock_phase));
   write(&accelerator_clock_level, sizeof(accelerator_clock_level));
+#endif // CONFIG_HAS_ACCELERATOR_CLOCK
+#ifdef CONFIG_HAS_SOC_ASYNC_CLOCK
+  write(&soc_clock_div, sizeof(soc_clock_div));
+  write(&soc_clock_phase, sizeof(soc_clock_phase));
+  write(&soc_clock_level, sizeof(soc_clock_level));
+#endif // CONFIG_HAS_SOC_ASYNC_CLOCK
 }
 
 void VerilatorSim::load_extra_state(const std::function<void(void *, size_t)> &read) {
+#ifdef CONFIG_HAS_ACCELERATOR_CLOCK
   read(&accelerator_clock_phase, sizeof(accelerator_clock_phase));
   unsigned saved_accelerator_clock_level = 0;
   read(&saved_accelerator_clock_level, sizeof(saved_accelerator_clock_level));
@@ -128,8 +173,24 @@ void VerilatorSim::load_extra_state(const std::function<void(void *, size_t)> &r
            accelerator_clock_half_period);
     assert(0);
   }
-}
 #endif // CONFIG_HAS_ACCELERATOR_CLOCK
+#ifdef CONFIG_HAS_SOC_ASYNC_CLOCK
+  uint32_t saved_soc_clock_div = 0;
+  read(&saved_soc_clock_div, sizeof(saved_soc_clock_div));
+  read(&soc_clock_phase, sizeof(soc_clock_phase));
+  unsigned saved_soc_clock_level = 0;
+  read(&saved_soc_clock_level, sizeof(saved_soc_clock_level));
+  soc_clock_level = get_soc_async_clock();
+  if (saved_soc_clock_div != soc_clock_div || soc_clock_phase >= soc_clock_div ||
+      saved_soc_clock_level != soc_clock_level) {
+    printf("Invalid SoC async clock snapshot: saved_div=%" PRIu32 " div=%" PRIu32 " phase=%" PRIu64
+           " level=%u, DUT level=%u\n",
+           saved_soc_clock_div, soc_clock_div, soc_clock_phase, saved_soc_clock_level, soc_clock_level);
+    assert(0);
+  }
+#endif // CONFIG_HAS_SOC_ASYNC_CLOCK
+}
+#endif // CONFIG_HAS_ACCELERATOR_CLOCK || CONFIG_HAS_SOC_ASYNC_CLOCK
 
 void VerilatorSim::atClone() {
 #ifdef VERILATOR_VERSION_INTEGER // >= v4.220

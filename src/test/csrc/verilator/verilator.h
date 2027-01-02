@@ -38,6 +38,14 @@ private:
     return dut->acceleratorClock;
   }
 #endif // CONFIG_HAS_ACCELERATOR_CLOCK
+#ifdef CONFIG_HAS_SOC_ASYNC_CLOCK
+  inline void set_soc_async_clock(unsigned clock) {
+    dut->socAsyncClock = clock;
+  }
+  inline unsigned get_soc_async_clock() const {
+    return dut->socAsyncClock;
+  }
+#endif // CONFIG_HAS_SOC_ASYNC_CLOCK
   inline void set_reset(unsigned reset) {
     dut->reset = reset;
   }
@@ -47,13 +55,18 @@ private:
 
   void waveform_tick();
 
-  void half_cycle(unsigned core_clock_level);
+  bool half_cycle(unsigned core_clock_level); // Returns true on a rising edge of the UART clock.
 #ifdef CONFIG_HAS_ACCELERATOR_CLOCK
   uint32_t core_clock_half_period = 1;
   uint32_t accelerator_clock_half_period = 1;
   uint64_t accelerator_clock_phase = 0;
   unsigned accelerator_clock_level = 0;
 #endif // CONFIG_HAS_ACCELERATOR_CLOCK
+#ifdef CONFIG_HAS_SOC_ASYNC_CLOCK
+  uint32_t soc_clock_div = 5;
+  uint64_t soc_clock_phase = 0;
+  unsigned soc_clock_level = 0;
+#endif // CONFIG_HAS_SOC_ASYNC_CLOCK
 
 #if VM_TRACE == 1
   TraceBindFunc trace_bind = [this](VerilatedTraceBaseC *tfp, int levels) { this->dut->trace(tfp, levels); };
@@ -111,11 +124,14 @@ public:
   void single_cycle(const std::function<void()> &memory_tick, const std::function<bool()> &should_dump,
                     const std::function<bool()> &should_dump_full) override;
   void reset_cycle(bool dump) override;
+#ifdef CONFIG_HAS_SOC_ASYNC_CLOCK
+  size_t min_reset_cycles() const override;
+#endif // CONFIG_HAS_SOC_ASYNC_CLOCK
   void configure_clocks(uint32_t core_half_period, uint32_t accelerator_half_period) override;
-#ifdef CONFIG_HAS_ACCELERATOR_CLOCK
+#if defined(CONFIG_HAS_ACCELERATOR_CLOCK) || defined(CONFIG_HAS_SOC_ASYNC_CLOCK)
   void save_extra_state(const std::function<void(void *, size_t)> &write) override;
   void load_extra_state(const std::function<void(void *, size_t)> &read) override;
-#endif // CONFIG_HAS_ACCELERATOR_CLOCK
+#endif // CONFIG_HAS_ACCELERATOR_CLOCK || CONFIG_HAS_SOC_ASYNC_CLOCK
 
 #if VM_TRACE == 1
   void waveform_init(uint64_t cycles) override;

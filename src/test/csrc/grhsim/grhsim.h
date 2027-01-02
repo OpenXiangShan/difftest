@@ -38,8 +38,8 @@
 #include <string>
 #include <unistd.h>
 
-#if defined(CONFIG_HAS_ACCELERATOR_CLOCK) || defined(CONFIG_DIFFTEST_BATCH) || defined(CONFIG_DIFFTEST_DELTA) || \
-    defined(CONFIG_DIFFTEST_FPGA)
+#if defined(CONFIG_HAS_ACCELERATOR_CLOCK) || defined(CONFIG_HAS_SOC_ASYNC_CLOCK) || defined(CONFIG_DIFFTEST_BATCH) || \
+    defined(CONFIG_DIFFTEST_DELTA) || defined(CONFIG_DIFFTEST_FPGA)
 #error "GRHSIM currently supports a single SimTop clock"
 #endif
 

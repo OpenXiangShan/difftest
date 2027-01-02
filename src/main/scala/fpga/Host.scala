@@ -161,16 +161,23 @@ object DifftestFpgaHost {
         throw new IllegalArgumentException("DifftestFpgaHost requires FPGA DiffTest config ('F')")
       )
       val cfgResetReq = WireInit(false.B)
-      val cfgReset = withClockAndReset(refClock, refReset) {
+      // Stretch software cfgReset to 10 cycles and register `active` glitch-free so it
+      // can safely drive async reset into slower socClock domains.
+      val cfgResetActive = withClockAndReset(refClock, refReset.asAsyncReset) {
         val cnt = RegInit(0.U(4.W))
+        val active = RegInit(true.B)
         when(cfgResetReq && cnt === 0.U) {
           cnt := 10.U
+          active := true.B
         }.elsewhen(cnt =/= 0.U) {
           cnt := cnt - 1.U
+          active := cnt =/= 1.U
+        }.otherwise {
+          active := false.B
         }
-        cnt =/= 0.U
+        active
       }
-      withClockAndReset(refClock, refReset || cfgReset) {
+      withClockAndReset(refClock, cfgResetActive) {
         val cfg = Module(new HostConfigBar)
         cfgResetReq := cfg.io.cfgReset
         val hostCtrl = cfg.io.hostCtrl
@@ -190,14 +197,81 @@ object DifftestFpgaHost {
         gateway.fpgaIlaBase.foreach(_ := cfg.io.ilaBase)
         gateway.fpgaIlaSize.foreach(_ := Mux(hostCtrl.diffEnable, cfg.io.ilaSize, 0.U))
 
-        cfg.io.memCtrl.memStatus := 0.U
+        val hostMem = cfg.io.memCtrl
+        hostMem.memInitStatus := 0.U
+        hostMem.memH2CStatus := 0.U
         fromHostAxis.ready := false.B
-        cpuMemIO.foreach { case DifftestMemIO(cpuRecord, memRecord) =>
-          val memCtrl = Module(
-            new DifftestMemCtrl(AXI4Bundle.typeOf(cpuRecord), Gateway.hostAxisWidth, baseAddr = memBaseAddr)
-          )
-          memCtrl.io.ctrl <> cfg.io.memCtrl
-          memCtrl.io.cpuClock := cpuClock
+        cpuMemIO.foreach { case DifftestMemIO(cpuRecord, memRecord, socClock) =>
+          val memClock = socClock.getOrElse(refClock)
+          val memReset = socClock
+            .map(CDCSync.resetSync(_, cfgResetActive.asAsyncReset, stages = 3, namePrefix = "difftest_memResetSync"))
+            .getOrElse(cfgResetActive)
+          val memCtrl = withClockAndReset(memClock, memReset) {
+            val axiType = AXI4Bundle.typeOf(cpuRecord)
+            Module(new DifftestMemCtrl(axiType, Gateway.hostAxisWidth, memBaseAddr, splitClock = socClock.isDefined))
+          }
+          val mem = memCtrl.io.ctrl
+          socClock match {
+            case Some(asyncSocClock) =>
+              def edgeToggleEpoch(sig: Bool): Bool = {
+                val prev = RegNext(sig, false.B)
+                val epochReg = RegInit(false.B)
+                val epoch = Mux(sig && !prev, ~epochReg, epochReg)
+                epochReg := epoch
+                epoch
+              }
+              def syncMemOpStatus(op: String, cmd: UInt, memReq: Bool, memStatus: UInt): UInt = noPrefix {
+                val cmdReq = cmd(1)
+                val cmdEpoch = cmd(0)
+                val doneEpoch = RegInit(false.B).suggestName(s"difftest_${op}DoneEpoch")
+                val doneStatus = RegInit(0.U(2.W)).suggestName(s"difftest_${op}DoneStatus")
+                val cooling = RegInit(false.B).suggestName("difftest_cooling")
+                val active = cmdReq && (cmdEpoch =/= doneEpoch) && !cooling
+                memReq := active
+                when(cooling) {
+                  cooling := false.B
+                }.elsewhen(active && memStatus =/= 0.U) {
+                  doneEpoch := cmdEpoch
+                  doneStatus := memStatus
+                  cooling := true.B
+                }
+                doneEpoch ## doneStatus
+              }
+
+              val memInitEpoch = edgeToggleEpoch(hostMem.memInit)
+              val memH2CEpoch = edgeToggleEpoch(hostMem.memH2C)
+
+              val cmdIn = hostMem.memInit ## memInitEpoch ## hostMem.memH2C ## memH2CEpoch ## hostMem.memCPU ##
+                hostMem.seed ## hostMem.ramSizeMB ## hostMem.h2cSizeMB ## hostMem.cpuAXIDelay
+              val commandCDC = Module(new StableUIntCDC(cmdIn.getWidth, splitReset = true))
+              commandCDC.io.destinationClock := asyncSocClock
+              commandCDC.io.destinationReset.get := memReset.asAsyncReset
+              commandCDC.io.in := cmdIn
+              val cmdOut = commandCDC.io.out.asTypeOf(new Bundle {
+                val memInit, memH2C = UInt(2.W) // request ## epoch
+                val memCPU = Bool()
+                val seed, ramSizeMB, h2cSizeMB, cpuAXIDelay = UInt(32.W)
+              })
+              mem.memCPU := cmdOut.memCPU
+              mem.seed := cmdOut.seed
+              mem.ramSizeMB := cmdOut.ramSizeMB
+              mem.h2cSizeMB := cmdOut.h2cSizeMB
+              mem.cpuAXIDelay := cmdOut.cpuAXIDelay
+
+              withClockAndReset(asyncSocClock, memReset) {
+                val statusCDC = Module(new StableUIntCDC(6, splitReset = true))
+                statusCDC.io.destinationClock := refClock
+                statusCDC.io.destinationReset.get := cfgResetActive.asAsyncReset
+                statusCDC.io.in := syncMemOpStatus("init", cmdOut.memInit, mem.memInit, mem.memInitStatus) ##
+                  syncMemOpStatus("h2c", cmdOut.memH2C, mem.memH2C, mem.memH2CStatus)
+                val status = statusCDC.io.out
+                hostMem.memInitStatus := Mux(status(5) === memInitEpoch, status(4, 3), 0.U)
+                hostMem.memH2CStatus := Mux(status(2) === memH2CEpoch, status(1, 0), 0.U)
+              }
+            case None =>
+              mem <> hostMem
+          }
+          memCtrl.io.cpuClock := socClock.getOrElse(cpuClock)
           memCtrl.io.hostClock := hostClock
           memCtrl.io.h2c <> fromHostAxis
           AXI4Bundle.connectRecord(memCtrl.io.cpu, cpuRecord)
