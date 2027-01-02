@@ -96,7 +96,7 @@ jobs:
       - name: Generate Verilog
         run: |
           cd $NOOP_HOME
-          make sim-verilog FPGA=1 DEBUG_ARGS="--difftest-config ESBIFDU" CONFIG=FpgaDiffDefaultConfig WITH_CHISELDB=0 WITH_CONSTANTIN=0 -j200
+          make sim-verilog FPGA=1 DISABLE_LAYERS=1 DEBUG_ARGS="--difftest-config ESBIFDU" CONFIG=FpgaDiffDefaultConfig WITH_CHISELDB=0 WITH_CONSTANTIN=0 -j200
 
       - name: Build Fpga Host
         run: |

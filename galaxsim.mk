@@ -46,7 +46,7 @@ GLX_VSRC_DIR 	= $(abspath ./src/test/vsrc/vcs)
 GLX_VFILES  = $(SIM_VSRC) $(shell find $(GLX_VSRC_DIR) -name "*.v" -or -name "*.sv")
 
 GLX_FLAGS = $(SIM_VFLAGS)
-GLX_FLAGS += -timescale=1ns/1ns  -debug_access+all
+GLX_FLAGS += -top $(GLX_TOP) -timescale=1ns/1ns  -debug_access+all
 GLX_FLAGS += -j8
 GLX_FLAGS += +define+GLX
 ifeq ($(ENABLE_XPROP),1)
@@ -85,8 +85,10 @@ GLX_FLAGS += -turbo_mode +define+VERILATOR_5 +define+VERILATOR=1 +define+PRINTF_
 endif
 
 
+GLX_RTL_INPUT = $(if $(wildcard $(RTL_DIR)/verification/define.sv),-F $(RTL_DIR)/sim.f,$(SIM_TOP_V))
+
 $(GLX_TARGET): $(SIM_TOP_V) $(GLX_CXXFILES) $(GLX_VFILES)
-	$(GLX) $(GLX_USER_COMP_OPTS) $(GLX_FLAGS) $(SIM_TOP_V) $(GLX_CXXFILES) $(GLX_VFILES)
+	$(GLX) $(GLX_USER_COMP_OPTS) $(GLX_FLAGS) $(GLX_RTL_INPUT) $(GLX_CXXFILES) $(GLX_VFILES)
 
 xsim: $(GLX_TARGET)
 

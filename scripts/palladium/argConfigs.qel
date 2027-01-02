@@ -5,3 +5,5 @@
 * $random TB_IMPORT
 * $fwrite GFIFO
 LogPerfEndpoint $fwrite TB_IMPORT
+PerfEndpoint $fwrite TB_IMPORT
+LogEndpoint $fwrite TB_IMPORT

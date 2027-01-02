@@ -38,12 +38,12 @@ IXCOM_FLAGS 	+= -xecompile compilerOptions=$(PLDM_SCRIPTS_DIR)/compilerOptions.q
 IXCOM_FLAGS 	+= +gfifoDisp+tb_top
 IXCOM_FLAGS 	+= $(addprefix -incdir , $(PLDM_VSRC_DIR))
 IXCOM_FLAGS 	+= $(PLDM_VFLAGS)
-IXCOM_FLAGS 	+= +dut+$(PLDM_TB_TOP)
+IXCOM_FLAGS 	+= +dut+$(PLDM_TB_TOP) -top $(PLDM_TB_TOP)
 ifeq ($(SYNTHESIS), 1)
 PLDM_CLOCK	 = clock_gen
 PLDM_CLOCK_DEF 	 = $(PLDM_SCRIPTS_DIR)/$(PLDM_CLOCK).xel
 PLDM_CLOCK_SRC 	 = $(PLDM_BUILD_DIR)/$(PLDM_CLOCK).sv
-IXCOM_FLAGS    	+= +dut+$(PLDM_CLOCK) $(PLDM_CLOCK_SRC)
+IXCOM_FLAGS    	+= +dut+$(PLDM_CLOCK) -top $(PLDM_CLOCK) $(PLDM_CLOCK_SRC)
 endif
 
 # Other Args
@@ -54,9 +54,11 @@ endif
 IXCOM_FLAGS 	+= +tfconfig+$(PLDM_SCRIPTS_DIR)/argConfigs.qel
 
 # Verilog Files
-PLDM_VSRC_DIR  	 = $(RTL_DIR) $(GEN_VSRC_DIR) $(abspath ./src/test/vsrc/vcs) $(abspath ./src/test/vsrc/common)
+PLDM_EXTRA_VSRC_DIR = $(GEN_VSRC_DIR) $(abspath ./src/test/vsrc/vcs) $(abspath ./src/test/vsrc/common)
+PLDM_VSRC_DIR  	 = $(RTL_DIR) $(PLDM_EXTRA_VSRC_DIR)
 PLDM_VFILELIST 	 = $(PLDM_BUILD_DIR)/vfiles.f
-IXCOM_FLAGS   	+= -F $(PLDM_VFILELIST)
+PLDM_RTL_FILELIST = $(if $(wildcard $(RTL_DIR)/verification/define.sv),-F $(RTL_DIR)/sim.f)
+IXCOM_FLAGS   	+= $(PLDM_RTL_FILELIST) -F $(PLDM_VFILELIST)
 
 # VLAN Flags
 ifneq ($(SYNTHESIS), 1)
@@ -64,7 +66,7 @@ VLAN_FLAGS 	 = -64 -sv
 VLAN_FLAGS 	+= $(addprefix -incdir , $(PLDM_VSRC_DIR))
 VLAN_FLAGS	+= -vtimescale 1ns/1ns
 VLAN_FLAGS 	+= $(PLDM_VFLAGS)
-VLAN_FLAGS 	+= -F $(PLDM_VFILELIST)
+VLAN_FLAGS 	+= $(PLDM_RTL_FILELIST) -F $(PLDM_VFILELIST)
 endif
 
 # SoftWare Compile
@@ -94,8 +96,10 @@ $(PLDM_BUILD_DIR):
 $(PLDM_CC_OBJ_DIR):
 	mkdir -p $(PLDM_CC_OBJ_DIR)
 
+PLDM_FIND_VSRC_DIR = $(if $(wildcard $(RTL_DIR)/verification/define.sv),$(PLDM_EXTRA_VSRC_DIR),$(PLDM_VSRC_DIR))
+
 $(PLDM_VFILELIST): | $(PLDM_BUILD_DIR)
-	find $(PLDM_VSRC_DIR) \( -name "*.v" -or -name "*.sv" \) \
+	find $(PLDM_FIND_VSRC_DIR) \( -name "*.v" -or -name "*.sv" \) \
 		$(if $(wildcard $(RTL_DIR)/DifftestClockGate.v),! -path "$(abspath ./src/test/vsrc/common/DifftestClockGate.v)") > $(PLDM_VFILELIST)
 
 $(PLDM_CLOCK_SRC): $(PLDM_CLOCK_DEF)
