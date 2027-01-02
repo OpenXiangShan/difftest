@@ -22,7 +22,7 @@ import chisel3.experimental.dataview._
 import chisel3.reflect.DataMirror
 import difftest.common._
 import difftest.fpga.{DifftestFpgaHost, HostCtrlIO}
-import difftest.gateway.Gateway
+import difftest.gateway.{Gateway, GatewayResult}
 
 class DifftestTopIO extends Bundle {
   val exit = Output(UInt(64.W))
@@ -126,7 +126,7 @@ class SimTop[T <: RawModule with HasDiffTestInterfaces](cpuGen: => T, modPrefix:
   val fpgaHostReset = WireInit(false.B)
   val fpgaDiffEnable = WireInit(true.B)
   val gateway = withReset(reset.asBool || fpgaHostReset) {
-    DifftestModule.collect(cpuName)
+    Gateway.collect()
   }
 
   // IO: difftest_*
@@ -183,7 +183,11 @@ class SimTop[T <: RawModule with HasDiffTestInterfaces](cpuGen: => T, modPrefix:
 
   cpu.dutReset := (reset.asBool || fpgaHostReset).asTypeOf(cpu.dutReset)
   cpu.connectTopIOs(difftest)
-  cpu.dutIOs.foreach { case (name, gen) =>
+  val cpuDutIOs = cpu.dutIOs
+  val hasSocAsyncClock = cpuDutIOs.exists { case (name, data) => name == "socAsyncClock" && data.isInstanceOf[Clock] }
+  val socAsyncMacros = Option.when(hasSocAsyncClock)("CONFIG_HAS_SOC_ASYNC_CLOCK 1").toSeq
+  DifftestModule.emitFiles(cpuName, gateway + GatewayResult(cppMacros = socAsyncMacros, vMacros = socAsyncMacros))
+  cpuDutIOs.foreach { case (name, gen) =>
     val io = IO(chiselTypeOf(gen)).suggestName(name)
     dontTouch(gen)
     io <> gen

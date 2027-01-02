@@ -51,6 +51,9 @@ public:
   virtual void single_cycle(const std::function<void()> &memory_tick, const std::function<bool()> &should_dump,
                             const std::function<bool()> &should_dump_full) = 0;
   virtual void reset_cycle(bool dump) = 0;
+  virtual size_t min_reset_cycles() const {
+    return 0;
+  }
   virtual void save_coverage() const {}
   virtual void configure_debug(const CommonArgs &) {}
   virtual void configure_clocks(uint32_t, uint32_t) {}

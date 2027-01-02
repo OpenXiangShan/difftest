@@ -112,25 +112,54 @@ end
   `define RESET_COUNTER
 `endif
 
+`ifdef CONFIG_HAS_SOC_ASYNC_CLOCK
+function automatic integer get_soc_half_period();
+  integer half_period;
+  begin
+    if (!$value$plusargs("soc-half-period=%d", half_period)) half_period = 1;
+    if (half_period < 1 || half_period > 100000)
+      $fatal(1, "soc-half-period must be in [1, 100000]");
+    get_soc_half_period = half_period;
+  end
+endfunction
+`endif // CONFIG_HAS_SOC_ASYNC_CLOCK
+
 `ifndef RESET_COUNTER
 initial begin
+`ifdef CONFIG_HAS_SOC_ASYNC_CLOCK
+  integer reset_delay;
+  reset_delay = 8 * get_soc_half_period();
+  if (reset_delay < 100) reset_delay = 100;
+  #(reset_delay) reset <= 1'b0;
+`else
   #100 reset = 0;
+`endif // CONFIG_HAS_SOC_ASYNC_CLOCK
+end
+`else
+`ifdef CONFIG_HAS_SOC_ASYNC_CLOCK
+reg [31:0] reset_counter;
+integer reset_cycles;
+initial begin
+  reset_cycles = 4 * get_soc_half_period();
+  if (reset_cycles < 100) reset_cycles = 100;
 end
 `else
 reg [7:0] reset_counter;
+localparam [7:0] reset_cycles = 8'd100;
+`endif // CONFIG_HAS_SOC_ASYNC_CLOCK
 initial reset_counter = 0;
 always @(posedge clock) begin
 `ifdef ENABLE_WORKLOAD_SWITCH
   if (workload_switch) begin
-    reset_counter <= 8'd0;
+    reset_counter <= '0;
     reset         <= 1'b1;
     $display("workload switch");
   end
   else
 `endif // ENABLE_WORKLOAD_SWITCH
   begin
-    reset_counter <= reset_counter + 8'd1;
-    if (reset && (reset_counter == 8'd100)) begin
+    reset_counter <= reset_counter + 1'b1;
+    if (reset && (reset_counter == reset_cycles)) begin
       reset <= 1'b0;
     end
   end
@@ -230,8 +259,64 @@ DifftestClockGate gate(
   assign core_clock = sim_clock;
 `endif // CONFIG_DIFFTEST_CLOCKGATE
 
+`ifdef CONFIG_HAS_SOC_ASYNC_CLOCK
+wire soc_gated_clock;
+reg soc_clock;
+initial begin
+  integer soc_half_period;
+  soc_half_period = get_soc_half_period();
+  soc_clock = 1'b0;
+  forever #(soc_half_period) soc_clock = ~soc_clock;
+end
+`ifdef CONFIG_DIFFTEST_CLOCKGATE
+// Match DifftestClkEnCDC: remember a resume pulse until the pause is acknowledged.
+reg       soc_en_hold;
+reg       soc_resume_pending;
+reg [1:0] soc_en_ack_sync;
+reg [1:0] soc_clock_enable_sync;
+
+always @(posedge soc_clock or posedge reset) begin
+  if (reset)
+    soc_clock_enable_sync <= 2'b11;
+  else
+    soc_clock_enable_sync <= {soc_clock_enable_sync[0], soc_en_hold};
+end
+
+always @(posedge sim_clock or posedge reset) begin
+  if (reset) begin
+    soc_en_ack_sync    <= 2'b11;
+    soc_en_hold        <= 1'b1;
+    soc_resume_pending <= 1'b0;
+  end else begin
+    soc_en_ack_sync <= {soc_en_ack_sync[0], soc_clock_enable_sync[1]};
+    if (soc_en_hold) begin
+      if (soc_en_ack_sync[1] && !clock_enable) soc_en_hold <= 1'b0;
+    end else if (!soc_en_ack_sync[1]) begin
+      if (clock_enable || soc_resume_pending) begin
+        soc_en_hold        <= 1'b1;
+        soc_resume_pending <= 1'b0;
+      end
+    end else if (clock_enable) begin
+      soc_resume_pending <= 1'b1;
+    end
+  end
+end
+
+DifftestClockGate soc_gate(
+  .CK(soc_clock),
+  .E(soc_clock_enable_sync[1]),
+  .Q(soc_gated_clock)
+);
+`else
+  assign soc_gated_clock = soc_clock;
+`endif // CONFIG_DIFFTEST_CLOCKGATE
+`endif // CONFIG_HAS_SOC_ASYNC_CLOCK
+
 SimTop sim(
   .clock(core_clock),
+`ifdef CONFIG_HAS_SOC_ASYNC_CLOCK
+  .socAsyncClock(soc_gated_clock),
+`endif // CONFIG_HAS_SOC_ASYNC_CLOCK
   .reset(reset),
 `ifdef FPGA_SIM
   .difftest_host_clock(difftest_host_clock),
@@ -288,6 +373,9 @@ SimTop sim(
 
 DifftestEndpoint difftest(
   .clock(sim_clock),
+`ifdef CONFIG_HAS_SOC_ASYNC_CLOCK
+  .soc_async_clock(soc_gated_clock),
+`endif // CONFIG_HAS_SOC_ASYNC_CLOCK
   .reset(reset),
 `ifdef ENABLE_WORKLOAD_SWITCH
   .workload_switch(workload_switch),

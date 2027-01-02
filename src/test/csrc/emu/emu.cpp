@@ -296,6 +296,10 @@ inline void Emulator::reset_ncycles(size_t cycles) {
   if (args.trace_name && args.trace_is_read) {
     return;
   }
+  const size_t min_cycles = dut_ptr->min_reset_cycles();
+  if (cycles < min_cycles) {
+    cycles = min_cycles;
+  }
   for (size_t i = 0; i < cycles; i++) {
     dut_ptr->reset_cycle(args.enable_waveform && args.enable_waveform_full && args.log_begin == 0);
   }
